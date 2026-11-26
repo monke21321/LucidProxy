@@ -584,7 +584,7 @@ const J = { HEAD: 0, NECK: 1, LSH: 2, RSH: 3, LEL: 4, REL: 5, LHA: 6, RHA: 7, CH
 const NJ = 19;
 // segment masses in kg (about 75 kg rider plus boots and skis)
 const JMASS = [5.2, 8, 4.5, 4.5, 1.9, 1.9, 0.9, 0.9, 17, 7.5, 7.5, 5.4, 5.4, 4.2, 4.2, 0.9, 0.9, 0.9, 0.9];
-const JRAD = [0.12, 0.08, 0.08, 0.08, 0.06, 0.06, 0.055, 0.055, 0.13, 0.1, 0.1, 0.075, 0.075, 0.07, 0.07, 0.035, 0.035, 0.035, 0.035];
+const JRAD = [0.12, 0.08, 0.08, 0.08, 0.06, 0.06, 0.055, 0.055, 0.13, 0.1, 0.1, 0.075, 0.075, 0.07, 0.07, 0.016, 0.016, 0.016, 0.016];
 const LEG1 = 0.44, LEG2 = 0.44, ARM1 = 0.29, ARM2 = 0.27;
 const POSE = Array.from({ length: NJ }, () => new V3());
 const LP = Array.from({ length: NJ }, () => new V3());
@@ -630,9 +630,23 @@ const BODY = {
   const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.135, 18, 12, 0, TAU, 0, Math.PI * 0.58), RM.helmet); helmet.position.y = 0.012; helmet.castShadow = true; BODY.head.add(helmet);
   const goggle = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.072, 0.05), RM.lens); goggle.position.set(0, 0.03, 0.105); BODY.head.add(goggle);
   const band = new THREE.Mesh(new THREE.TorusGeometry(0.128, 0.014, 6, 24), RM.strap); band.rotation.x = Math.PI / 2; band.position.y = 0.03; BODY.head.add(band);
-  for (const s of [BODY.skiL, BODY.skiR]) { const base = new THREE.Mesh(new THREE.BoxGeometry(0.097, 0.008, 1.0), RM.skiBase); base.position.y = -0.014; s.add(base); }
+  for (const s of [BODY.skiL, BODY.skiR]) { const base = new THREE.Mesh(new THREE.BoxGeometry(0.097, 0.006, 1.0), RM.skiBase); base.position.y = -0.012; s.add(base); }
 }
-const SKI_LEN = 1.72;
+// twin-tip shovels: short pieces that turn up at each end of the ski
+const shovelGeo = new THREE.BoxGeometry(0.093, 0.016, 0.16); shovelGeo.translate(0, 0, 0.08);
+const SHOVELS = [[part(shovelGeo, RM.ski), part(shovelGeo, RM.ski)], [part(shovelGeo, RM.ski), part(shovelGeo, RM.ski)]];
+const SKI_Y = 0.012;
+const RIDER_UP = new V3(0, 1, 0);
+const _qs = new Q(), _qk = new Q();
+function basisZY(mesh, pos, z, y) {
+  // z is kept exactly (the ski's tip-to-tail line); y is only a hint for which way is up
+  _bz.copy(z).normalize();
+  _by.copy(y).addScaledVector(_bz, -y.dot(_bz));
+  if (_by.lengthSq() < 1e-8) _by.set(0, 1, 0).addScaledVector(_bz, -_bz.y);
+  _by.normalize();
+  _bx.crossVectors(_by, _bz);
+  _m4.makeBasis(_bx, _by, _bz); mesh.quaternion.setFromRotationMatrix(_m4); mesh.position.copy(pos);
+}
 const _m4 = new THREE.Matrix4(), _bx = new V3(), _by = new V3(), _bz = new V3();
 function basisYZ(mesh, pos, y, z) {
   _by.copy(y).normalize();
@@ -652,7 +666,7 @@ function basisXY(mesh, pos, x, y) {
 }
 const _a = new V3(), _b = new V3(), _c = new V3(), _d = new V3(), _e = new V3(), _f = new V3(), _l = new V3(), _n = new V3(), _n2 = new V3(), _u = new V3(), _fw = new V3(), _t = new V3(), _t2 = new V3(), _p1 = new V3(), _vp = new V3(), _fp = new V3(), _w = new V3(), _cp = new V3(), _lp = new V3();
 const _qa = new Q(), _qb = new Q();
-function applyPose(P, skiUpL, skiUpR) {
+function applyPose(P, skiUpL, skiUpR, riderUp) {
   const pel = _a.addVectors(P[J.LHIP], P[J.RHIP]).multiplyScalar(0.5);
   _t.subVectors(P[J.NECK], pel);
   _b.addVectors(P[J.NECK], pel).multiplyScalar(0.5).addScaledVector(_t, -0.02);
@@ -664,16 +678,31 @@ function applyPose(P, skiUpL, skiUpR) {
   orient(BODY.uarmR, P[J.RSH], P[J.REL]); orient(BODY.farmR, P[J.REL], P[J.RHA]); BODY.handR.position.copy(P[J.RHA]);
   orient(BODY.thighL, P[J.LHIP], P[J.LKN]); orient(BODY.shinL, P[J.LKN], P[J.LAN]);
   orient(BODY.thighR, P[J.RHIP], P[J.RKN]); orient(BODY.shinR, P[J.RKN], P[J.RAN]);
-  for (const [boot, ski, an, kn, tip, tail, up] of [[BODY.bootL, BODY.skiL, J.LAN, J.LKN, J.LTIP, J.LTAIL, skiUpL], [BODY.bootR, BODY.skiR, J.RAN, J.RKN, J.RTIP, J.RTAIL, skiUpR]]) {
+  for (let k = 0; k < 2; k++) {
+    const boot = k ? BODY.bootR : BODY.bootL, ski = k ? BODY.skiR : BODY.skiL, up = k ? skiUpR : skiUpL;
+    const an = k ? J.RAN : J.LAN, kn = k ? J.RKN : J.LKN, tip = k ? J.RTIP : J.LTIP, tail = k ? J.RTAIL : J.LTAIL;
+    // the ski lies along its own tip-to-tail line; "up" comes from the rider, the shin while
+    // clipped in during a crash, or the last known up once the ski has come off
     _d.subVectors(P[tip], P[tail]); const len = _d.length();
-    const upv = up || _e.subVectors(P[kn], P[an]);
+    const upHint = up || riderUp || _e.subVectors(P[kn], P[an]);
     _b.addVectors(P[tip], P[tail]).multiplyScalar(0.5);
-    basisYZ(ski, _b, upv, _d); ski.scale.set(1, 1, len);
-    // a boot follows its ski while clipped in; once released it points where the foot points
-    _e.subVectors(P[kn], P[an]);
-    if (up) _d.crossVectors(_fp.subVectors(P[J.LHIP], P[J.RHIP]), _e);
-    _c.copy(P[an]).addScaledVector(_e, -0.035 / Math.max(1e-6, _e.length()));
-    basisYZ(boot, _c, _e, _d);
+    basisZY(ski, _b, _d, upHint); ski.scale.set(1, 1, len);
+    const skiQ = ski.quaternion;
+    _f.set(0, 1, 0).applyQuaternion(skiQ); _l.set(0, 0, 1).applyQuaternion(skiQ);
+    // shovels: tip turns up 22 degrees, tail 18 degrees (twin tip)
+    const [front, back] = SHOVELS[k];
+    _qk.setFromAxisAngle(X_AX, -0.38); front.quaternion.copy(skiQ).multiply(_qk);
+    front.position.copy(_b).addScaledVector(_l, len / 2 - 0.02);
+    _qk.setFromAxisAngle(Y_AX, Math.PI); _qs.setFromAxisAngle(X_AX, -0.31); back.quaternion.copy(skiQ).multiply(_qk).multiply(_qs);
+    back.position.copy(_b).addScaledVector(_l, -len / 2 + 0.02);
+    // the boot sits on the ski while clipped in; once released it points where the foot points
+    if (!up) { _c.copy(P[an]).addScaledVector(_f, -0.04); basisZY(boot, _c, _d, _f); }
+    else {
+      _e.subVectors(P[kn], P[an]);
+      _d.crossVectors(_fp.subVectors(P[J.LHIP], P[J.RHIP]), _e);
+      _c.copy(P[an]).addScaledVector(_e, -0.04 / Math.max(1e-6, _e.length()));
+      basisZY(boot, _c, _d, _e);
+    }
   }
 }
 
@@ -694,8 +723,8 @@ function localPose(o, st) {
   const c = st.crouch, grab = st.grab, lift = grab ? 0.33 : 0;
   const ankY = 0.13 + lift;
   o[J.LAN].set(0.13, ankY, 0); o[J.RAN].set(-0.13, ankY, 0);
-  o[J.LTIP].set(0.13, 0.065 + lift, 0.93); o[J.LTAIL].set(0.13, 0.03 + lift, -0.79);
-  o[J.RTIP].set(-0.13, 0.065 + lift, 0.93); o[J.RTAIL].set(-0.13, 0.03 + lift, -0.79);
+  o[J.LTIP].set(0.13, SKI_Y + lift, 0.93); o[J.LTAIL].set(0.13, SKI_Y + lift, -0.79);
+  o[J.RTIP].set(-0.13, SKI_Y + lift, 0.93); o[J.RTAIL].set(-0.13, SKI_Y + lift, -0.79);
   const hipY = ankY + (grab ? 0.4 : lerp(0.82, 0.5, c)), hipZ = grab ? -0.14 : lerp(-0.03, -0.18, c) + st.lean * 0.12;
   o[J.LHIP].set(0.1, hipY, hipZ); o[J.RHIP].set(-0.1, hipY, hipZ);
   ik(o[J.LHIP], o[J.LAN], LEG1, LEG2, KNEE_BEND, o[J.LKN], null);
@@ -906,6 +935,12 @@ function stepRagdoll(dt) {
   R.restT = maxV < 0.5 ? R.restT + dt : 0;
   if (RG.skiL) RG.skiUpL.subVectors(P[J.LKN], P[J.LAN]).normalize();
   if (RG.skiR) RG.skiUpR.subVectors(P[J.RKN], P[J.RAN]).normalize();
+  for (const [on, upv, tip, tail] of [[RG.skiL, RG.skiUpL, J.LTIP, J.LTAIL], [RG.skiR, RG.skiUpR, J.RTIP, J.RTAIL]]) {
+    if (on) continue;
+    // a loose ski settles flat: blend its up toward the snow normal when it is lying on the ground
+    const mid = _b.addVectors(P[tip], P[tail]).multiplyScalar(0.5);
+    if (mid.y - ragGroundH(mid.x, mid.z) < 0.06) { groundN(mid.x, mid.z, _n); upv.lerp(_n, 0.1).normalize(); }
+  }
   R.pos.addVectors(P[J.LHIP], P[J.RHIP]).multiplyScalar(0.5);
   R.vel.subVectors(P[J.CHEST], O[J.CHEST]).divideScalar(H);
   if (ragImpact > 4) { thump(Math.min(1, ragImpact / 12)); emitSpray(P[J.CHEST], R.vel, 8, 2, 1.5); }
@@ -935,9 +970,21 @@ function headingVectors(n) {
   _f.copy(_fw).addScaledVector(n, -_fw.dot(n)).normalize();
   _l.crossVectors(n, _f).normalize();
 }
+const _gq1 = new V3(), _gq2 = new V3(), _gqu = new V3();
 function updateGroundQuat() {
   headingVectors(R.nrm);
-  _m4.makeBasis(_l, R.nrm, _f); R.q.setFromRotationMatrix(_m4);
+  // pitch the skis from the snow under the tip and the tail, so both ends stay on the snow
+  // through transitions (ignored at a lip or a stair edge, where the chord would jump)
+  _gq1.copy(R.pos).addScaledVector(_f, 0.85); _gq1.y = groundH(_gq1.x, _gq1.z);
+  _gq2.copy(R.pos).addScaledVector(_f, -0.75); _gq2.y = groundH(_gq2.x, _gq2.z);
+  _gq1.sub(_gq2).normalize();
+  if (_gq1.dot(_f) > Math.cos(10 * DEG)) {
+    _f.copy(_gq1);
+    _gqu.copy(R.nrm).addScaledVector(_f, -R.nrm.dot(_f)).normalize();
+    _l.crossVectors(_gqu, _f).normalize();
+    _m4.makeBasis(_l, _gqu, _f);
+  } else _m4.makeBasis(_l, R.nrm, _f);
+  R.q.setFromRotationMatrix(_m4);
   _qa.setFromAxisAngle(Z_AX, R.lean); R.q.multiply(_qa);
 }
 function stepGround(dt, popReleased) {
@@ -1523,8 +1570,8 @@ function updateCamera(dt) {
 }
 let idleT = 0;
 function render(dt) {
-  if (R.state === 'ragdoll') applyPose(RG.p, RG.skiL ? null : RG.skiUpL, RG.skiR ? null : RG.skiUpR);
-  else { riderPose(POSE); applyPose(POSE, null, null); }
+  if (R.state === 'ragdoll') applyPose(RG.p, RG.skiL ? null : RG.skiUpL, RG.skiR ? null : RG.skiUpR, null);
+  else { riderPose(POSE); RIDER_UP.set(0, 1, 0).applyQuaternion(R.q); applyPose(POSE, null, null, RIDER_UP); }
   if (game.mode === 'menu' && !game.finished) {
     idleT += dt;
     const ang = Math.PI + Math.sin(idleT * 0.18) * 0.85;
@@ -1534,6 +1581,7 @@ function render(dt) {
     sun.position.copy(R.pos).add(SUN_OFF); sun.target.position.copy(R.pos);
     camSnap = true;
   } else updateCamera(dt);
+  if (window.__kinked && window.__kinked.camOverride) { const c = window.__kinked.camOverride; camera.position.fromArray(c.pos); camera.lookAt(new V3().fromArray(c.look)); }
   renderer.render(scene, camera);
 }
 function resize() {
