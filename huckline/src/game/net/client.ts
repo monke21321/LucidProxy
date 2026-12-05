@@ -16,6 +16,9 @@ import type {
 
 export type NetStatus = 'offline' | 'connecting' | 'online';
 
+/** Built with VITE_STANDALONE=1 (a static copy with no game server behind it): never open a socket. */
+export const STANDALONE = import.meta.env.VITE_STANDALONE === '1';
+
 export interface OnlinePlayer extends Omit<PlayerPublic, 'outfit'> {
   roomName: string | null;
 }
@@ -49,6 +52,10 @@ export class NetClient {
 
   connect(hello: Hello): Promise<boolean> {
     this.hello = hello;
+    if (STANDALONE) {
+      this.setStatus('offline');
+      return Promise.resolve(false);
+    }
     if (this.socket?.connected) {
       this.socket.emit('hello', hello);
       return Promise.resolve(true);

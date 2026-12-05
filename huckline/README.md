@@ -19,6 +19,12 @@ npm run build      # type-check + bundle to dist/
 npm start          # serves dist/ and the multiplayer server on $PORT (default 3001)
 ```
 
+Solo-only static copy (no server, relative paths, can be hosted on any static file host):
+
+```bash
+npm run build:standalone   # bundle to dist-standalone/ with multiplayer switched off
+```
+
 Other scripts: `npm test` (physics / tricks / progression tests), `npm run typecheck`.
 
 Solo play, progression and replays work without the server. Multiplayer, global leaderboards, friends and duels need it.

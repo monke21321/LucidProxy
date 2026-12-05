@@ -9,6 +9,7 @@
     "dev:client": "vite",
     "dev:server": "tsx watch server/index.ts",
     "build": "tsc --noEmit -p tsconfig.json && vite build",
+    "build:standalone": "tsc --noEmit -p tsconfig.json && VITE_STANDALONE=1 vite build --base ./ --outDir dist-standalone",
     "start": "NODE_ENV=production tsx server/index.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "tsx --test tests/*.test.ts"

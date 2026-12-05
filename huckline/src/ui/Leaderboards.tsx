@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { net } from '../game/net/client';
+import { net, STANDALONE } from '../game/net/client';
 import type { Board, LeaderEntry } from '../../shared/protocol';
 import { ScreenHead, Seg, fmt, fmtTime, timeAgo, useProfile } from './common';
 
@@ -19,7 +19,7 @@ export function Leaderboards({ onBack }: { onBack: () => void }) {
     const load = async () => {
       let res: LeaderEntry[] | null = null;
       if (net.connected) res = await net.leaderboard(tab);
-      if (!res) {
+      if (!res && !STANDALONE) {
         try {
           const r = await fetch(`/api/leaderboard?board=${tab}`);
           if (r.ok) res = ((await r.json()) as { entries: LeaderEntry[] }).entries;
@@ -29,7 +29,7 @@ export function Leaderboards({ onBack }: { onBack: () => void }) {
       }
       if (!alive) return;
       if (res) setEntries(res);
-      else setError('The leaderboard server is unreachable. Personal bests are still tracked locally.');
+      else setError(STANDALONE ? 'Global leaderboards need the HUCKLINE game server, which this copy runs without. Your personal bests are on the Personal tab.' : 'The leaderboard server is unreachable. Personal bests are still tracked locally.');
     };
     void load();
     const off = net.on('lb:changed', () => void load());

@@ -93,7 +93,12 @@ export function App() {
     try {
       g = new Game(canvas, store.get().settings);
     } catch (e) {
-      setLoading({ p: 0, label: '', error: `WebGL could not start: ${(e as Error).message}` });
+      console.error(e);
+      setLoading({
+        p: 0,
+        label: '',
+        error: 'HUCKLINE needs 3D graphics (WebGL), and this browser could not start them. Turn on hardware acceleration in your browser settings, update your graphics drivers, or try another browser.',
+      });
       return;
     }
     (window as unknown as { game: Game }).game = g;
@@ -432,7 +437,7 @@ export function App() {
             HUCKLINE
           </div>
           {loading.error ? (
-            <div style={{ color: 'var(--coral)', marginTop: 20 }}>{loading.error}</div>
+            <div style={{ color: 'var(--coral)', marginTop: 20, maxWidth: 460, marginInline: 'auto', lineHeight: 1.45, padding: '0 16px' }}>{loading.error}</div>
           ) : (
             <>
               <div className="bar" style={{ marginTop: 26 }}>

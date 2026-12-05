@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { net, type NetStatus, type OnlinePlayer } from '../game/net/client';
+import { net, STANDALONE, type NetStatus, type OnlinePlayer } from '../game/net/client';
 import type { ChatMessage, RoomSummary } from '../../shared/protocol';
 import type { Game } from '../game/Game';
 import { profile as store } from '../state/profile';
@@ -49,15 +49,25 @@ export function Lobby({ status, room, onBack, onRide, onConnect }: { status: Net
       {status !== 'online' ? (
         <div className="screen-body col">
           <div className="panel card col" style={{ maxWidth: 560 }}>
-            <div style={{ fontSize: 18, fontWeight: 800 }}>{status === 'connecting' ? 'Connecting to the HUCKLINE server…' : 'Not connected'}</div>
+            <div style={{ fontSize: 18, fontWeight: 800 }}>{STANDALONE ? 'Solo-only copy' : status === 'connecting' ? 'Connecting to the HUCKLINE server…' : 'Not connected'}</div>
             <div className="muted" style={{ fontSize: 14 }}>
-              Multiplayer needs the HUCKLINE Node server (<code>npm run dev</code> starts it alongside the client). Solo riding, progression and replays work offline.
+              {STANDALONE ? (
+                <>
+                  This copy of HUCKLINE runs without a game server, so sessions, chat, friends, duels and global leaderboards are off. Run the project with <code>npm run dev</code> to play online. Solo riding, progression and replays all work here.
+                </>
+              ) : (
+                <>
+                  Multiplayer needs the HUCKLINE Node server (<code>npm run dev</code> starts it alongside the client). Solo riding, progression and replays work offline.
+                </>
+              )}
             </div>
-            <div className="row">
-              <button className="btn cyan" onClick={onConnect} disabled={status === 'connecting'}>
-                Connect
-              </button>
-            </div>
+            {!STANDALONE && (
+              <div className="row">
+                <button className="btn cyan" onClick={onConnect} disabled={status === 'connecting'}>
+                  Connect
+                </button>
+              </div>
+            )}
           </div>
         </div>
       ) : (
