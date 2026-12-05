@@ -59,7 +59,7 @@ export function Hud({ game, settings, duel, myName }: { game: Game; settings: Se
         break;
       case 'crash':
         comboNames.current = [];
-        push({ kind: 'crash', title: 'Bail!', score: `−${fmt(e.penalty)}${e.lost > 0 ? `  (lost ${fmt(e.lost)})` : ''}`, details: e.reason, life: 2.4 });
+        push({ kind: 'crash', title: 'Bail!', score: [e.penalty > 0 ? `−${fmt(e.penalty)}` : '', e.lost > 0 ? `lost ${fmt(e.lost)} combo` : ''].filter(Boolean).join('  ·  '), details: e.reason, life: 2.4 });
         break;
       case 'pop':
         if (e.perfect) push({ kind: 'small', title: 'Perfect pop', life: 1.0 });

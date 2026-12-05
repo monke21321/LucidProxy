@@ -16,5 +16,15 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     chunkSizeWarningLimit: 2000,
+    rollupOptions: {
+      output: {
+        // engine libraries change rarely: keep them in their own long-cached chunks
+        manualChunks(id: string) {
+          if (!id.includes('node_modules')) return undefined;
+          if (/[\\/]node_modules[\\/]three[\\/]/.test(id)) return 'three';
+          return 'vendor';
+        },
+      },
+    },
   },
 });
