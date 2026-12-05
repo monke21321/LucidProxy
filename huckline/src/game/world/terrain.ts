@@ -201,6 +201,13 @@ export function zoneAt(z: number): Zone {
 }
 
 /** Natural terrain height (without park features). */
+/** Height of the valley walls beyond the groomed edge: a firm bank close in, then 25-30 degree mountainsides. */
+function wallRise(e: number): number {
+  if (e <= 40) return 0.032 * Math.pow(e, 1.5) + 0.0012 * e * e;
+  const u = e - 40;
+  return 10.016 + 0.4 * u + (0.00045 * u * u) / (1 + u / 400);
+}
+
 export function terrainHeight(x: number, z: number): number {
   const base = baseHeight(z);
   const cx = centerX(z);
@@ -215,7 +222,7 @@ export function terrainHeight(x: number, z: number): number {
     lat = bowlK * d * d;
   } else {
     const e = ad - hw;
-    lat = bowlK * hw * hw + 2 * bowlK * hw * e + 0.032 * Math.pow(e, 1.5) + 0.0026 * e * e;
+    lat = bowlK * hw * hw + 2 * bowlK * hw * e + wallRise(e);
   }
 
   const off = smoothstep(hw - 3, hw + 28, ad);
@@ -245,4 +252,17 @@ export function offPisteFactor(x: number, z: number): number {
 
 export function terrainNoise(): Noise2D {
   return noise;
+}
+
+const ridgeNoise = new Noise2D(WORLD.seed + 977);
+
+/** Height used only for rendering distant scenery: the playable terrain plus big peaks far away. */
+export function sceneryHeight(x: number, z: number): number {
+  const cz = clamp(z, -200, 1900);
+  const dRun = Math.hypot(x - centerX(cz), z - cz);
+  const h = terrainHeight(x, z);
+  const far = smoothstep(380, 1400, dRun);
+  if (far <= 0) return h;
+  const peaks = ridgeNoise.ridged(x * 0.0011 + 3.1, z * 0.0011 - 1.7, 5) * 900;
+  return h + far * (peaks - 120);
 }

@@ -697,7 +697,7 @@ export function jumpAhead(x: number, z: number, maxDist: number): { ramp: RampFe
 export function railsNear(x: number, z: number, pad: number, out: RailFeature[]): RailFeature[] {
   out.length = 0;
   const bi = Math.floor((z - WORLD.minZ) / BUCKET);
-  if (bi < 0 || bi >= NB) return out;
+  if (!(bi >= 0 && bi < NB)) return out; // also rejects NaN
   for (const id of railBuckets[bi]) {
     const r = rails[id];
     if (x > r.minX - pad && x < r.maxX + pad && z > r.minZ - pad && z < r.maxZ + pad) out.push(r);

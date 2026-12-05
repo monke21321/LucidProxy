@@ -272,7 +272,7 @@ export class TrickTracker implements SkierObserver {
   private curGrab: GrabSeg | null = null;
   private maxTilt = 0;
   private maxRollDelta = 0;
-  private airborne = false;
+  airborne = false;
   private railActive = false;
   private butterActive = false;
   private railStart: RailStartInfo | null = null;
