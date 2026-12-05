@@ -150,6 +150,8 @@ class ProfileStore {
 
   constructor() {
     this.p = load();
+    // persist immediately so the rider id is stable across reloads
+    this.commit(this.p);
     this.rollover();
   }
 

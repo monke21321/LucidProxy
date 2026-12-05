@@ -1,5 +1,6 @@
 // World props: instanced forest + rocks, the chairlift (animated), gates, fences, signs, village.
 import * as THREE from 'three';
+import { mergeStatic } from './mergeStatic';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { trees, rocks, lift, ramps, toWorld } from '../world/course';
 import { WORLD, ZONES, centerX, halfWidth, sceneryHeight, terrainHeight } from '../world/terrain';
@@ -23,20 +24,20 @@ function colorize(geo: THREE.BufferGeometry, fn: (nx: number, ny: number, nz: nu
   return g;
 }
 
-function pineGeometry(tiers: number, tall: boolean): THREE.BufferGeometry {
+function pineGeometry(tiers: number, tall: boolean, lod = false): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
   const green = new THREE.Color('#1f4a34');
   const greenDark = new THREE.Color('#163828');
   const snow = new THREE.Color('#eef3fa');
   const trunk = new THREE.CylinderGeometry(0.12, 0.18, 1.6, 6);
   trunk.translate(0, 0.8, 0);
-  parts.push(colorize(trunk, () => new THREE.Color('#4a3426')));
+  if (!lod) parts.push(colorize(trunk, () => new THREE.Color('#4a3426')));
   const H = tall ? 9.5 : 7;
   for (let i = 0; i < tiers; i++) {
     const t = i / tiers;
     const r = (tall ? 1.7 : 2.3) * (1 - t * 0.72);
     const h = (H / tiers) * 1.55;
-    const cone = new THREE.ConeGeometry(r, h, tall ? 7 : 8, 1, false);
+    const cone = new THREE.ConeGeometry(r * (lod ? 1.08 : 1), h * (lod ? 1.1 : 1), lod ? 5 : tall ? 7 : 8, 1, lod);
     cone.translate(0, 1.2 + t * (H - 1.6) + h / 2, 0);
     parts.push(
       colorize(cone, (nx, ny, _nz, y) => {
@@ -69,6 +70,7 @@ export interface PropsOptions {
 export class Props {
   group = new THREE.Group();
   private chairs: THREE.InstancedMesh;
+  private forest: { mesh: THREE.InstancedMesh; full: THREE.BufferGeometry; lod: THREE.BufferGeometry; center: THREE.Vector3; radius: number }[] = [];
   private riderChair!: THREE.Mesh;
   private liftPathUp: THREE.Vector3[] = [];
   private liftCum: number[] = [];
@@ -87,17 +89,20 @@ export class Props {
     this.buildFences();
     this.buildSigns();
     this.buildVillage();
+    mergeStatic(this.group, { skip: new Set([this.riderChair]) });
   }
 
   private buildForest(opts: PropsOptions) {
     const geos = [pineGeometry(4, false), pineGeometry(5, true)];
+    // distant LOD: fewer, coarser tiers and no trunk
+    const lods = [pineGeometry(2, false, true), pineGeometry(3, true, true)];
     const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, flatShading: true });
     const rnd = mulberry32(7);
     const bins = new Map<string, { kind: number; m: THREE.Matrix4 }[]>();
     const q = new THREE.Quaternion();
     for (const t of trees) {
       if (rnd() > opts.treeFraction) continue;
-      const key = `${t.kind}:${Math.floor(t.z / 220)}:${Math.floor(t.x / 300)}`;
+      const key = `${t.kind}:${Math.floor(t.z / 360)}:${Math.floor(t.x / 360)}`;
       let arr = bins.get(key);
       if (!arr) bins.set(key, (arr = []));
       q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), t.rot);
@@ -111,6 +116,16 @@ export class Props {
       im.receiveShadow = false;
       im.computeBoundingSphere();
       this.group.add(im);
+      this.forest.push({ mesh: im, full: geos[arr[0].kind], lod: lods[arr[0].kind], center: im.boundingSphere!.center.clone(), radius: im.boundingSphere!.radius });
+    }
+  }
+
+  /** Swap distant forest bins to the low-poly tree. */
+  updateLod(cam: THREE.Vector3) {
+    for (const f of this.forest) {
+      const d = Math.max(0, f.center.distanceTo(cam) - f.radius);
+      const want = d > 160 ? f.lod : f.full;
+      if (f.mesh.geometry !== want) f.mesh.geometry = want;
     }
   }
 

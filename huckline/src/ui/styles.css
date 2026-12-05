@@ -88,7 +88,7 @@ input.text:focus { border-color: var(--cyan); }
 .ride-btn:hover { transform: translateY(-2px) scale(1.01); box-shadow: 0 14px 50px rgba(255, 79, 94, 0.6), inset 0 -4px 0 rgba(0,0,0,0.2); }
 .ride-btn small { font-family: var(--font); font-style: normal; font-size: 13px; letter-spacing: 0.1em; opacity: 0.85; }
 .mode-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
-.mode-toggle button { padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(255,255,255,0.05); color: var(--muted); cursor: pointer; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; font-size: 13px; }
+.mode-toggle button { padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: rgba(6,14,28,0.45); color: #c4d4ea; cursor: pointer; font-weight: 800; letter-spacing: 0.06em; text-transform: uppercase; font-size: 13px; }
 .mode-toggle button.on { background: rgba(63, 208, 255, 0.16); border-color: rgba(63, 208, 255, 0.6); color: #fff; }
 .nav-btn { display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 12px; border: 1px solid transparent; background: rgba(255,255,255,0.04); color: var(--text); cursor: pointer; font-weight: 700; font-size: 15px; text-align: left; transition: all 0.15s; }
 .nav-btn:hover { background: rgba(255,255,255,0.1); border-color: var(--line); transform: translateX(4px); }
@@ -277,4 +277,24 @@ input.text:focus { border-color: var(--cyan); }
   .hud-score .v, .hud-speed .v { font-size: 32px; }
   .hint-box, .session-board { display: none; }
   .guide { width: 200px; }
+}
+
+@media (max-height: 560px) {
+  .menu { padding: 14px 22px; }
+  .menu-left .logo { font-size: 40px; }
+  .menu-tagline { display: none; }
+  .ride-btn { font-size: 26px; padding: 10px 18px; margin-top: 4px; }
+  .menu-nav { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  .nav-btn { padding: 6px 10px; font-size: 13px; }
+  .nav-btn .ico { width: 22px; height: 22px; font-size: 12px; }
+  .menu-footer { display: none; }
+  .mode-toggle button { padding: 7px; }
+  .meter { bottom: auto; top: 22%; }
+  .hud-score .v, .hud-speed .v { font-size: 28px; }
+  .feed { top: 24%; }
+  .trick-pop .nm { font-size: 22px; }
+  .guide { display: none; }
+  .modal { padding: 16px; }
+  .big-score { font-size: 40px; }
+  .screen { padding: 12px 16px; gap: 10px; }
 }

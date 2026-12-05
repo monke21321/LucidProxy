@@ -1,6 +1,7 @@
 // Chunked terrain meshes + snow shader + park feature meshes (kickers, tables, rails, boxes).
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { mergeStatic } from './mergeStatic';
 import { sceneryHeight, centerX, offPisteFactor, parkMask } from '../world/terrain';
 import { ramps, rails, rampBump, toWorld, toLocal, type RampFeature, type RailFeature } from '../world/course';
 import { clamp } from '../world/noise';
@@ -212,13 +213,14 @@ function toU32(g: THREE.BufferGeometry): THREE.BufferGeometry {
 function rampSamples(f: RampFeature): number[] {
   const s: number[] = [];
   const add = (v: number) => s.push(v);
-  for (let v = -0.6; v < f.Lt - 0.01; v += 0.3) add(v);
+  for (let v = -0.6; v < f.Lt - 0.01; v += 0.4) add(v);
   add(f.Lt - 0.02);
   add(f.Lt + 0.02);
   if (f.kind === 'jump') {
-    for (let v = f.Lt + 0.5; v < f.sEnd + 0.6; v += 0.6) add(v);
+    // fine near the deck edge / knuckle, coarser down the landing
+    for (let v = f.Lt + 0.5; v < f.sEnd + 0.6; v += v < f.knuckleS + 2 ? 0.6 : 1.1) add(v);
   } else {
-    for (let v = f.Lt + 0.3; v < f.sEnd + 0.4; v += 0.3) add(v);
+    for (let v = f.Lt + 0.4; v < f.sEnd + 0.4; v += 0.4) add(v);
   }
   return s;
 }
@@ -228,10 +230,10 @@ function lateralSamples(f: RampFeature): number[] {
   const half = f.width * 0.5;
   const ext = half + maxH / f.sideK + 0.3;
   const v: number[] = [];
-  for (let x = -ext; x < -half; x += 0.4) v.push(x);
-  for (let x = -half; x <= half + 0.001; x += Math.max(0.4, f.width / 14)) v.push(x);
+  for (let x = -ext; x < -half; x += 0.5) v.push(x);
+  for (let x = -half; x <= half + 0.001; x += Math.max(0.5, f.width / 10)) v.push(x);
   if (v[v.length - 1] < half) v.push(half);
-  for (let x = half + 0.4; x <= ext + 0.001; x += 0.4) v.push(x);
+  for (let x = half + 0.5; x <= ext + 0.001; x += 0.5) v.push(x);
   return v;
 }
 
@@ -424,6 +426,7 @@ export function buildFeatures(): THREE.Group {
     }
   }
   for (const r of rails) g.add(buildRailMesh(r));
+  mergeStatic(g);
   return g;
 }
 

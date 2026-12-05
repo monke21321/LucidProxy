@@ -71,12 +71,12 @@ export function TouchControls({ game }: { game: Game }) {
         <div className="knob" style={{ transform: `translate(${knob.x}px, ${knob.y}px)` }} />
       </div>
       {btn('jump', 'JUMP', {}, 'jump')}
-      {btn('grab', 'GRAB', { right: 'calc(5vw + 110px)', bottom: '7vh' })}
-      {btn('grab2', 'MUTE', { right: 'calc(5vw + 10px)', bottom: 'calc(7vh + 110px)' })}
-      {btn('rollL', '⟲', { right: 'calc(5vw + 200px)', bottom: 'calc(7vh + 20px)', width: 60, height: 60 })}
-      {btn('rollR', '⟳', { right: 'calc(5vw + 110px)', bottom: 'calc(7vh + 100px)', width: 60, height: 60 })}
-      {btn('pressF', 'NOSE', { left: 'calc(4vw + 170px)', bottom: 'calc(6vh + 80px)', width: 60, height: 60, fontSize: 11 })}
-      {btn('pressB', 'TAIL', { left: 'calc(4vw + 170px)', bottom: '6vh', width: 60, height: 60, fontSize: 11 })}
+      {btn('grab', 'GRAB', { right: 'calc(5vw + 108px)', bottom: 'calc(7vh - 6px)' })}
+      {btn('grab2', 'MUTE', { right: 'calc(5vw + 6px)', bottom: 'calc(7vh + 108px)' })}
+      {btn('rollL', '⟲', { right: 'calc(5vw + 196px)', bottom: 'calc(7vh + 4px)', width: 58, height: 58, fontSize: 20 })}
+      {btn('rollR', '⟳', { right: 'calc(5vw + 104px)', bottom: 'calc(7vh + 92px)', width: 58, height: 58, fontSize: 20 })}
+      {btn('pressF', 'NOSE', { left: 'calc(4vw + 166px)', bottom: 'calc(6vh + 78px)', width: 58, height: 58, fontSize: 11 })}
+      {btn('pressB', 'TAIL', { left: 'calc(4vw + 166px)', bottom: '6vh', width: 58, height: 58, fontSize: 11 })}
       <div className="tb pause" onPointerDown={() => game.pause()}>
         ❚❚
       </div>

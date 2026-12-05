@@ -13,7 +13,7 @@ import { Input } from './input/input';
 import { GameAudio } from './audio/audio';
 import { ReplayRecorder, sampleReplay, replayVelocity, type Replay } from './replay/replay';
 import { graphicsProfile, type Settings, type GraphicsProfile } from '../state/settings';
-import { jumpAhead, spawnPoint } from './world/course';
+import { groundHeight, jumpAhead, spawnPoint } from './world/course';
 import { zoneAt, WORLD } from './world/terrain';
 import { RemotePlayers, packState } from './net/remote';
 import type { NetClient } from './net/client';
@@ -123,6 +123,7 @@ export class Game {
   replayTime = 0;
   /** simulation speed multiplier (debug / automated tests) */
   timeScale = 1;
+  private realDt = 0;
   replaySpeed = 1;
   replayPlaying = true;
   replayCam: CamMode = 'follow';
@@ -273,6 +274,12 @@ export class Game {
     this.mode = mode;
     this.countdown = countdown;
     this.skier.newRun();
+    if (mode === 'multi') {
+      // spread riders out across the start so they don't spawn inside each other
+      const sp = spawnPoint();
+      const x = sp.x + (Math.random() * 2 - 1) * 7;
+      this.skier.reset({ ...sp, x, y: groundHeight(x, sp.z) });
+    }
     this.tracker.resetRun();
     this.runTricks = [];
     this.tracks.clear();
@@ -497,6 +504,7 @@ export class Game {
   private frame(now: number) {
     let dt = (now - this.last) / 1000;
     this.last = now;
+    this.realDt = Math.min(1, Math.max(0, dt));
     if (dt > 0.1) dt = 0.1;
     if (dt <= 0) dt = 0.001;
     dt *= this.timeScale;
@@ -547,6 +555,7 @@ export class Game {
     }
 
     this.props?.update(dt);
+    this.props?.updateLod(this.rig.camera.position);
     this.spray.update(dt);
     this.tracks.update(dt);
     this.remotes?.update(dt, this.rig.camera);
@@ -571,7 +580,8 @@ export class Game {
     const input = finished ? emptyInput() : this.input.read(this.inp);
     if (finished && sk.mode === 'ground') input.pitch = sk.speed > 2 ? -1 : 0;
     if (this.countdown > 0) {
-      this.countdown = Math.max(0, this.countdown - dt);
+      // wall-clock based so synced starts (duels) stay in sync even when frames are slow
+      this.countdown = Math.max(0, this.countdown - this.realDt);
       this.acc = 0;
       input.steer = input.pitch = input.roll = input.lean = 0;
       input.jump = false;

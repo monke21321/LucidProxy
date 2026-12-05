@@ -2,7 +2,7 @@
 // In production it also serves the built client from ../dist.
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { readFile, stat } from 'node:fs/promises';
-import { extname, join, normalize, dirname } from 'node:path';
+import { extname, join, normalize, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Server, type Socket } from 'socket.io';
 import { Leaderboards } from './leaderboard';
@@ -60,7 +60,7 @@ async function handleHttp(req: IncomingMessage, res: ServerResponse) {
   let p = normalize(decodeURIComponent(url.pathname)).replace(/^([.][.][/\\])+/, '');
   if (p === '/' || p === '\\') p = '/index.html';
   let file = join(DIST, p);
-  if (!file.startsWith(DIST)) return json(res, 403, { error: 'forbidden' });
+  if (file !== DIST && !file.startsWith(DIST + sep)) return json(res, 403, { error: 'forbidden' });
   try {
     const s = await stat(file);
     if (s.isDirectory()) file = join(file, 'index.html');
