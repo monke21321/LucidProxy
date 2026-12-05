@@ -27,6 +27,11 @@ import {
   SPIN_DAMP,
   FLIP_DAMP,
   ROLL_DAMP,
+  SPIN_BRAKE,
+  FLIP_BRAKE,
+  ROLL_BRAKE,
+  SETTLE_RESP,
+  SETTLE_LATE,
   RAIL_FRICTION,
   BOX_FRICTION,
   CRASH_IMPACT,
@@ -161,6 +166,42 @@ function residual(a: number, period: number): number {
   return a - Math.round(a / period) * period;
 }
 
+/** Angle (rad) a rotation at `rate` takes to stop under the settle's braking. */
+export function settleStopAngle(rate: number, brake: number): number {
+  return (rate * rate) / (2 * brake);
+}
+
+/**
+ * Finishes a rotation once its key is let go. At release it picks the straight orientation
+ * (a multiple of `period` from the landing attitude) nearest to where the rotation can stop,
+ * then follows a braking profile into it: no reversing unless the release was only a little
+ * late, and never faster than the rider was turning.
+ */
+class AxisSettle {
+  private k: number | null = null;
+  private cap = 0;
+
+  reset() {
+    this.k = null;
+  }
+
+  /** x: rotation measured from the landing attitude (rad). Returns the new rate. */
+  step(x: number, r: number, period: number, brake: number, minRate: number, coast: number | null, dt: number): number {
+    if (this.k === null) {
+      const dir = Math.sign(r);
+      // coast: how far a pre-wound rotation carries on its own; otherwise the braking distance
+      const stop = x + dir * (coast ?? settleStopAngle(r, brake));
+      let k = Math.round(stop / period);
+      if (Math.abs(r) > 1.5 && (k * period - x) * dir < -SETTLE_LATE) k += dir;
+      this.k = k;
+      this.cap = Math.max(Math.abs(r), minRate);
+    }
+    const e = this.k * period - x;
+    const want = Math.sign(e) * Math.min(Math.sqrt(2 * brake * Math.abs(e)), this.cap);
+    return r + (want - r) * (1 - Math.exp(-SETTLE_RESP * dt));
+  }
+}
+
 // scratch
 const _n = new Vector3();
 const _n2 = new Vector3();
@@ -213,6 +254,15 @@ export class Skier {
   windSpin = 0;
   windFlip = 0;
   windRoll = 0;
+  /** W/S held since the ground (tuck / brake): ignored for flips until it is let go and pressed again */
+  private pitchLatch = 0;
+  private settleSpin = new AxisSettle();
+  private settleFlip = new AxisSettle();
+  private settleRoll = new AxisSettle();
+  /** rotation keys pressed since take-off (until then a pre-wound rotation carries on its own) */
+  private airSpun = false;
+  private airFlipped = false;
+  private airRolled = false;
   groundTime = 0;
 
   // grabs
@@ -282,6 +332,7 @@ export class Skier {
     this.charging = false;
     this.charge = 0;
     this.windSpin = this.windFlip = this.windRoll = 0;
+    this.pitchLatch = 0;
     this.grab = null;
     this.grabBlend = 0;
     this.rail = null;
@@ -357,6 +408,12 @@ export class Skier {
     else this.q.slerp(_q, blend);
   }
 
+  /** Flip input with a W/S key that is still held from the ground filtered out. */
+  private flipInput(input: SkierInput): number {
+    if (Math.abs(input.pitch) < 0.1) this.pitchLatch = 0;
+    return this.pitchLatch !== 0 && Math.sign(input.pitch) === this.pitchLatch ? 0 : input.pitch;
+  }
+
   private stepGround(input: SkierInput, dt: number) {
     const st = this.stats;
     this.groundTime += dt;
@@ -366,6 +423,8 @@ export class Skier {
     const speed = this.vel.length();
 
     // ---- jump charge / pre-wind
+    if (Math.abs(input.pitch) > 0.5 && !this.charging && !(input.jump && this.groundTime > 0.08)) this.pitchLatch = Math.sign(input.pitch);
+    const flipIn = this.flipInput(input);
     if (input.jump && this.groundTime > 0.08) {
       if (!this.charging) {
         this.charging = true;
@@ -374,7 +433,7 @@ export class Skier {
       this.charge = Math.min(1, this.charge + dt / CHARGE_TIME);
       const k = 1 - Math.exp(-3.2 * dt);
       this.windSpin += (-input.steer - this.windSpin) * k;
-      this.windFlip += (input.pitch - this.windFlip) * k;
+      this.windFlip += (flipIn - this.windFlip) * k;
       this.windRoll += (input.roll - this.windRoll) * k;
     } else {
       const k = Math.exp(-5 * dt);
@@ -611,6 +670,10 @@ export class Skier {
     this.pitchRate = this.windFlip * FLIP_MAX * 0.6 * this.stats.flip;
     this.rollRate = this.windRoll * ROLL_MAX * 0.6;
     this.windSpin = this.windFlip = this.windRoll = 0;
+    this.settleSpin.reset();
+    this.settleFlip.reset();
+    this.settleRoll.reset();
+    this.airSpun = this.airFlipped = this.airRolled = false;
     const travelYaw = Math.atan2(this.vel.x, this.vel.z);
     const rel = wrapPi(this.yaw - travelYaw);
     const sideways = Math.abs(Math.abs(rel) - Math.PI / 2) < Math.PI / 4;
@@ -646,7 +709,7 @@ export class Skier {
 
     // rotation with momentum
     const spinIn = -input.steer;
-    const flipIn = input.pitch;
+    const flipIn = this.flipInput(input);
     const rollIn = input.roll;
     if (Math.abs(spinIn) > 0.1) {
       const target = spinIn * SPIN_MAX * st.spin * tight;
@@ -654,30 +717,21 @@ export class Skier {
       if (!(Math.sign(target) === Math.sign(this.yawRate) && Math.abs(this.yawRate) > Math.abs(target))) {
         this.yawRate += (target - this.yawRate) * (1 - Math.exp(-SPIN_ACCEL * dt));
       }
-    } else {
-      this.yawRate *= Math.exp(-SPIN_DAMP * dt);
     }
     if (Math.abs(flipIn) > 0.1) {
       const target = flipIn * FLIP_MAX * st.flip * tight;
       if (!(Math.sign(target) === Math.sign(this.pitchRate) && Math.abs(this.pitchRate) > Math.abs(target))) {
         this.pitchRate += (target - this.pitchRate) * (1 - Math.exp(-FLIP_ACCEL * dt));
       }
-    } else {
-      this.pitchRate *= Math.exp(-FLIP_DAMP * dt);
     }
     if (Math.abs(rollIn) > 0.1) {
       const target = rollIn * ROLL_MAX * tight;
       if (!(Math.sign(target) === Math.sign(this.rollRate) && Math.abs(this.rollRate) > Math.abs(target))) {
         this.rollRate += (target - this.rollRate) * (1 - Math.exp(-ROLL_ACCEL * dt));
       }
-    } else {
-      this.rollRate *= Math.exp(-ROLL_DAMP * dt);
     }
-    this.yaw += this.yawRate * dt;
-    this.pitch += this.pitchRate * dt + input.lean * 1.7 * dt;
-    this.roll += this.rollRate * dt;
 
-    // landing assist: ease the residual attitude toward the ground below when nothing is being held
+    // the landing attitude below: straight down the fall line of the snow underneath
     const hBelow = groundHeight(this.pos.x, this.pos.z);
     const above = this.pos.y - hBelow;
     groundNormal(this.pos.x, this.pos.z, _n);
@@ -688,6 +742,38 @@ export class Skier {
     const lx = Math.cos(this.yaw);
     const lz = -Math.sin(this.yaw);
     const targetRoll = -Math.asin(clamp(_n.x * lx + _n.z * lz, -1, 1));
+    const travelYaw = Math.atan2(this.vel.x, this.vel.z);
+    const yawBase = travelYaw + TWO_PI * Math.round((this.takeoffYaw - travelYaw) / TWO_PI);
+
+    // let go of a rotation and it finishes on the nearest straight orientation it can reach;
+    // a pre-wound rotation nobody has touched yet carries on with its natural momentum first
+    if (Math.abs(spinIn) > 0.1) {
+      this.airSpun = true;
+      this.settleSpin.reset();
+    } else if (Math.abs(this.yawRate) > 0.05 || Math.abs(residual(this.yaw - yawBase, Math.PI)) > 0.02) {
+      const coast = this.airSpun ? null : Math.abs(this.yawRate) / SPIN_DAMP;
+      this.yawRate = this.settleSpin.step(this.yaw - yawBase, this.yawRate, Math.PI, SPIN_BRAKE * st.spin, 3, coast, dt);
+    }
+    if (Math.abs(flipIn) > 0.1 || Math.abs(input.lean) > 0.1) {
+      if (Math.abs(flipIn) > 0.1) this.airFlipped = true;
+      this.settleFlip.reset();
+      if (Math.abs(flipIn) <= 0.1) this.pitchRate *= Math.exp(-FLIP_DAMP * dt);
+    } else if (Math.abs(this.pitchRate) > 0.05) {
+      const coast = this.airFlipped ? null : Math.abs(this.pitchRate) / FLIP_DAMP;
+      this.pitchRate = this.settleFlip.step(this.pitch - targetPitch, this.pitchRate, TWO_PI, FLIP_BRAKE * st.flip, 2.5, coast, dt);
+    }
+    if (Math.abs(rollIn) > 0.1) {
+      this.airRolled = true;
+      this.settleRoll.reset();
+    } else if (Math.abs(this.rollRate) > 0.05) {
+      const coast = this.airRolled ? null : Math.abs(this.rollRate) / ROLL_DAMP;
+      this.rollRate = this.settleRoll.step(this.roll - targetRoll, this.rollRate, TWO_PI, ROLL_BRAKE, 2.5, coast, dt);
+    }
+    this.yaw += this.yawRate * dt;
+    this.pitch += this.pitchRate * dt + input.lean * 1.7 * dt;
+    this.roll += this.rollRate * dt;
+
+    // landing assist: ease the last few degrees toward the ground below when nothing is being held
     const kAssist = 0.8 + 3.2 * near;
     if (Math.abs(flipIn) < 0.1 && Math.abs(input.lean) < 0.1 && Math.abs(this.pitchRate) < 2.2) {
       const r = residual(this.pitch - targetPitch, TWO_PI);
@@ -698,8 +784,7 @@ export class Skier {
       if (Math.abs(r) < 0.85) this.roll -= r * (1 - Math.exp(-kAssist * dt));
     }
     if (Math.abs(spinIn) < 0.1 && Math.abs(this.yawRate) < 2.5) {
-      const travelYaw = Math.atan2(this.vel.x, this.vel.z);
-      const r = residual(this.yaw - travelYaw, Math.PI);
+      const r = residual(this.yaw - yawBase, Math.PI);
       if (Math.abs(r) < 0.5) this.yaw -= r * (1 - Math.exp(-(1.5 + 2 * near) * dt));
     }
 
@@ -873,8 +958,10 @@ export class Skier {
       this.charge = Math.min(1, this.charge + dt / CHARGE_TIME);
       const k = 1 - Math.exp(-3.2 * dt);
       this.windSpin += (-input.steer - this.windSpin) * k;
-      this.windFlip += (input.pitch - this.windFlip) * k;
+      this.windFlip += (this.flipInput(input) - this.windFlip) * k;
       this.windRoll += (input.roll - this.windRoll) * k;
+    } else {
+      this.flipInput(input);
     }
 
     // balance: an inverted pendulum the rider must keep centred

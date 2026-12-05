@@ -38,7 +38,7 @@ Solo play, progression and replays work without the server. Multiplayer, global 
 | Crouch, then release to pop | Space (hold) | A / ✕ |
 | Pre-wind while crouched | WASD | Left stick |
 | Spin (air) | A / D | Left stick |
-| Front / back flip (air) | W / S | Left stick ↑ / ↓ |
+| Front / back flip (air) | W / S (if already held for tuck or brake, press it again) | Left stick ↑ / ↓ |
 | Roll: cork / bio / rodeo (air) | ← / → | Right stick |
 | Tail grab | Shift | X / □, LT |
 | Japan / Mute | Q / E | LB / RB |
@@ -63,7 +63,8 @@ Phones and tablets get an on-screen stick and buttons, plus the low graphics pro
 - **Jumps:**
   - Holding Space builds pop. Releasing near the lip gives a *perfect pop*.
   - Steering while crouched pre-winds spin, flip and roll.
-  - In the air, rotation has momentum: it accelerates while you hold a direction and keeps going when you let go, so you have to stop it in time.
+  - In the air, rotation has momentum: it builds while you hold a direction. Let go and it carries on to the nearest straight landing it can still reach (a half-turn for spins, a whole turn for flips and rolls), so let go just before the rotation you want.
+  - W or S held from the ground (tuck or brake) does not flip you; press it again in the air to flip.
   - Each jump has a designed speed window. The HUD speed guide predicts your lip speed.
 - **Landing** is judged on how far your body is from upright, how far your skis are from your direction of travel, how hard you hit, and whether you were still grabbing. The result is *perfect*, *clean*, *sketchy* or a crash.
 - **Tricks** (`src/game/tricks/tricks.ts`) are classified from the rotation you actually did, not from button presses:

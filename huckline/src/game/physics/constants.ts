@@ -27,6 +27,14 @@ export const ROLL_ACCEL = 5.2;
 export const SPIN_DAMP = 4.2; // 1/s decay when input is released (rotation momentum)
 export const FLIP_DAMP = 3.6;
 export const ROLL_DAMP = 4.0;
+// Rotation settle: when a rotation key is let go the rider finishes on the nearest straight
+// orientation it can still reach (half-turns for spins, whole turns for flips and rolls),
+// braking at up to these rates (rad/s^2) so the landing lines up with what the player saw.
+export const SPIN_BRAKE = 90; // ~44 deg to stop from full spin
+export const FLIP_BRAKE = 40;
+export const ROLL_BRAKE = 45;
+export const SETTLE_RESP = 14; // 1/s: how tightly the rate follows the braking profile
+export const SETTLE_LATE = 0.6; // rad: let go this far past a straight orientation and it swings back to it
 
 export const RAIL_FRICTION = 0.05;
 export const BOX_FRICTION = 0.07;

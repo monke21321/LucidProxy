@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeSim, run, findRamp, findRail, placeBeforeRamp, approachSpeedFor, trickPolicy, RAD } from './helpers';
+import type { Skier, SkierInput } from '../src/game/physics/skier';
 import { groundHeight, ramps, rails, trees, lift, toWorld } from '../src/game/world/course';
 import { centerX, WORLD } from '../src/game/world/terrain';
 
@@ -61,13 +62,84 @@ test('medium jump: straight air lands on the landing', () => {
   assert.equal(t.quality, 'perfect');
 });
 
-test('landing 90 degrees sideways crashes and loses the combo', () => {
+test('touching down sideways crashes and loses the combo', () => {
   const sim = makeSim();
   const f = findRamp('Medium Jump');
   placeBeforeRamp(sim, f, 14, approachSpeedFor(f, 12));
-  run(sim, 5, trickPolicy({ spinDeg: 100 }), (s) => s.mode === 'crashed');
+  let turned = false;
+  run(
+    sim,
+    5,
+    (s) => {
+      // rider still 90 degrees across the fall line just before touchdown
+      if (s.mode === 'air' && !turned && s.vel.y < 0 && s.pos.y - groundHeight(s.pos.x, s.pos.z) < 0.5) {
+        s.yaw = s.takeoffYaw + Math.PI / 2;
+        s.yawRate = 0;
+        turned = true;
+      }
+      return {};
+    },
+    (s) => s.mode === 'crashed',
+  );
+  assert.ok(turned);
   assert.equal(sim.skier.mode, 'crashed');
   assert.ok(sim.events.some((e) => e.type === 'crash'));
+});
+
+/** Holds a spin key and lets go once the rider has turned `releaseDeg`. */
+function spinAndRelease(releaseDeg: number, ramp = 'Medium Jump', v = 12) {
+  const sim = makeSim();
+  const f = findRamp(ramp);
+  placeBeforeRamp(sim, f, 14, approachSpeedFor(f, v));
+  let let_go = false;
+  run(
+    sim,
+    6,
+    (s) => {
+      if (s.mode !== 'air') return {};
+      if (Math.abs(s.yaw - s.takeoffYaw) / RAD >= releaseDeg) let_go = true;
+      return let_go ? {} : { steer: -1 };
+    },
+    (s) => s.mode === 'crashed' || (s.mode === 'ground' && let_go),
+  );
+  return { sim, trick: sim.tricks.find((t) => t.kind === 'air') };
+}
+
+test('letting go of a spin finishes it on the nearest straight landing', () => {
+  // anywhere from well before 360 to a little past it lands a clean 360
+  for (const at of [250, 300, 330, 360, 385]) {
+    const { sim, trick } = spinAndRelease(at);
+    assert.notEqual(sim.skier.mode, 'crashed', `released at ${at}: ${sim.skier.crashReason}`);
+    assert.equal(trick?.name, 'Left 360', `released at ${at}`);
+  }
+  // later than that carries on to the next half-turn
+  assert.equal(spinAndRelease(430).trick?.name, 'Left 540');
+  assert.equal(spinAndRelease(160).trick?.name, 'Left 180');
+});
+
+test('W held from the ground (tuck) does not flip; pressing it again in the air does', () => {
+  const ride = (policy: (s: Skier) => Partial<SkierInput>) => {
+    const sim = makeSim();
+    const f = findRamp('Medium Jump');
+    placeBeforeRamp(sim, f, 14, approachSpeedFor(f, 12));
+    let flew = false;
+    run(sim, 6, (s) => {
+      if (s.mode === 'air') flew = true;
+      return policy(s);
+    }, (s) => s.mode === 'crashed' || (s.mode === 'ground' && flew));
+    return sim;
+  };
+  // tuck all the way and spin: a plain spin, no accidental flip
+  const tucked = ride((s) => ({ pitch: 1, steer: s.mode === 'air' && Math.abs(s.yaw - s.takeoffYaw) < 300 * RAD ? -1 : 0 }));
+  assert.notEqual(tucked.skier.mode, 'crashed', tucked.skier.crashReason);
+  assert.equal(tucked.tricks.find((t) => t.kind === 'air')?.name, 'Left 360');
+  // let go of W after take-off and press it again: front flip
+  const flipped = ride((s) => {
+    if (s.mode !== 'air') return { pitch: 1 };
+    if (s.airTime < 0.1) return {};
+    return { pitch: s.pitch - s.takeoffPitch < 290 * RAD ? 1 : 0 };
+  });
+  assert.equal(flipped.tricks.find((t) => t.kind === 'air')?.name, 'Frontflip');
 });
 
 test('crashed skier respawns on the slope', () => {

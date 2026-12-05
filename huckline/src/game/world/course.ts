@@ -670,7 +670,7 @@ export function groundNormal(x: number, z: number, out: Vec3Like): Vec3Like {
 /** If (x,z) is on a takeoff ramp, returns the ramp and distance to its lip. */
 export function rampAt(x: number, z: number): { ramp: RampFeature; s: number; v: number } | null {
   const bi = Math.floor((z - WORLD.minZ) / BUCKET);
-  if (bi < 0 || bi >= NB) return null;
+  if (!(bi >= 0 && bi < NB)) return null; // also rejects NaN
   for (const id of rampBuckets[bi]) {
     const f = ramps[id];
     if (x < f.minX || x > f.maxX || z < f.minZ || z > f.maxZ) continue;

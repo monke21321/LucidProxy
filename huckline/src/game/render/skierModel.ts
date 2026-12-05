@@ -3,6 +3,8 @@
 import * as THREE from 'three';
 import type { GrabType, Skier, SkierMode } from '../physics/skier';
 import { skiTopsheet, nameTagTexture } from './textures';
+import { groundHeight } from '../world/course';
+import { terrainHeight } from '../world/terrain';
 
 export interface Outfit {
   jacket: string;
@@ -81,6 +83,30 @@ const _c = new THREE.Vector3();
 const _d = new THREE.Vector3();
 const _q = new THREE.Quaternion();
 const _e = new THREE.Euler();
+const _m = new THREE.Matrix4();
+const _bodyQi = new THREE.Quaternion();
+const _noLeanQ = new THREE.Quaternion();
+const _rootQi = new THREE.Quaternion();
+const _p = new THREE.Vector3();
+const SKI_OFFSET = new THREE.Vector3(0, -0.155, -0.02); // ski origin (base centre) below the ankle
+
+/** Points along each ski's base (local to the ski) that must stay out of the snow. */
+const SKI_CONTACT: [number, number, number][] = [];
+for (const z of [-0.86, -0.45, 0, 0.45, 0.86]) {
+  let y = 0;
+  if (z > 0.62) y = Math.pow((z - 0.62) / 0.25, 2) * 0.075;
+  if (z < -0.62) y = Math.pow((-0.62 - z) / 0.25, 2) * 0.06;
+  for (const x of [0.052, -0.052]) SKI_CONTACT.push([x, y, z]);
+}
+
+/**
+ * Height the snow is drawn at: the course surface, plus the small lift park features are
+ * drawn with, plus a little for the flat triangles of the terrain mesh.
+ */
+function drawnSnowHeight(x: number, z: number): number {
+  const g = groundHeight(x, z);
+  return g + (Math.abs(g - terrainHeight(x, z)) > 0.005 ? 0.04 : 0.015);
+}
 
 function solveIK(a: THREE.Vector3, target: THREE.Vector3, l1: number, l2: number, pole: THREE.Vector3, outMid: THREE.Vector3, outEnd: THREE.Vector3) {
   const d = _a.subVectors(target, a);
@@ -319,10 +345,24 @@ export class SkierModel {
     sm.wind += (pose.wind - sm.wind) * k(8);
     sm.brake += (pose.braking - sm.brake) * k(8);
 
-    // whole-body offsets: lean into turns (pivot at the feet), butter press, hockey-stop rotation
+    // whole-body offsets: lean into turns (the upper body inclines; the skis stay on the snow
+    // and roll onto their edges), butter press (pivoting on the nose or tail that is in the
+    // snow, so the other end lifts), hockey-stop rotation
     const brakeYaw = sm.brake * 1.05 * (pose.switchStance ? -1 : 1);
-    this.body.rotation.set(sm.butter * 0.32, brakeYaw, -sm.lean, 'YXZ');
-    this.body.position.set(0, 0, sm.butter * 0.4);
+    const butterPitch = sm.butter * 0.3;
+    const contactZ = 0.68 * Math.sign(sm.butter);
+    this.body.rotation.set(butterPitch, brakeYaw, -sm.lean, 'YXZ');
+    this.body.position.set(0, contactZ * Math.sin(butterPitch), contactZ * (1 - Math.cos(butterPitch)));
+    this.body.updateMatrix();
+    _bodyQi.copy(this.body.quaternion).invert();
+    _noLeanQ.setFromEuler(_e.set(butterPitch, brakeYaw, 0, 'YXZ'));
+    // root -> world, to keep the skis out of the drawn snow
+    this.root.updateMatrix();
+    _m.copy(this.root.matrix);
+    if (this.root.parent) _m.premultiply(this.root.parent.matrixWorld);
+    _rootQi.copy(this.root.quaternion).invert();
+    const edge = -sm.lean * 0.8;
+    const touchSnow = !sit && pose.mode !== 'rail';
 
     const crouch = Math.min(1, sm.crouch + sm.comp * 0.7);
     let hipY = 0.93 - 0.3 * crouch - 0.16 * sm.tuck;
@@ -396,8 +436,24 @@ export class SkierModel {
         foot.z += (i === 0 ? 0.3 : -0.25) * sm.crash;
         skiYaw += s * 0.6 * sm.crash;
       }
+      // place foot and ski in the rider's (unleaned) frame: on the snow, tilted onto the edge
+      const skiQ = new THREE.Quaternion().setFromEuler(_e.set(skiPitch, skiYaw, edge, 'YXZ')).premultiply(_noLeanQ);
+      foot.applyQuaternion(_noLeanQ).add(this.body.position);
+      if (touchSnow) {
+        // lift the foot until no part of the ski base is under the snow (tips, tails and edges)
+        let lift = 0;
+        for (const c of SKI_CONTACT) {
+          _p.set(c[0], c[1], c[2]).add(SKI_OFFSET).applyQuaternion(skiQ).add(foot).applyMatrix4(_m);
+          const under = drawnSnowHeight(_p.x, _p.z) - _p.y;
+          if (under > lift) lift = under;
+        }
+        if (lift > 0) foot.add(_p.set(0, Math.min(lift, 0.6), 0).applyQuaternion(_rootQi));
+      }
+      // back into the body's frame, which carries the lean
+      foot.sub(this.body.position).applyQuaternion(_bodyQi);
+      skiQ.premultiply(_bodyQi);
       feet.push(foot);
-      skiQs.push(new THREE.Quaternion().setFromEuler(_e.set(skiPitch, skiYaw, 0, 'YXZ')));
+      skiQs.push(skiQ);
       const hip = pelvis.clone().add(new THREE.Vector3(s * 0.1, -0.06, 0).applyQuaternion(torsoQ));
       const knee = new THREE.Vector3();
       const ankle = new THREE.Vector3();
@@ -409,7 +465,7 @@ export class SkierModel {
       boot.position.copy(ankle).add(new THREE.Vector3(0, -0.04, 0.02).applyQuaternion(skiQs[i]));
       boot.quaternion.copy(skiQs[i]);
       const ski = this.skis[i];
-      ski.position.copy(ankle).add(new THREE.Vector3(0, -0.155, -0.02).applyQuaternion(skiQs[i]));
+      ski.position.copy(ankle).add(_p.copy(SKI_OFFSET).applyQuaternion(skiQs[i]));
       ski.quaternion.copy(skiQs[i]);
     }
 

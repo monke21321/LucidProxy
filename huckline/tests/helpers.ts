@@ -1,6 +1,6 @@
-import { Skier, emptyInput, type SkierInput } from '../src/game/physics/skier';
+import { Skier, emptyInput, settleStopAngle, type SkierInput } from '../src/game/physics/skier';
 import { TrickTracker, type TrickEvent, type TrickResult } from '../src/game/tricks/tricks';
-import { PHYS_DT } from '../src/game/physics/constants';
+import { PHYS_DT, SPIN_BRAKE, FLIP_BRAKE, ROLL_BRAKE } from '../src/game/physics/constants';
 import { ramps, rails, groundHeight, toWorld, rampAt, type RampFeature, type RailFeature } from '../src/game/world/course';
 
 export interface Sim {
@@ -99,19 +99,21 @@ export function trickPolicy(opts: {
     const landsSwitch = Math.round((opts.spinDeg ?? 0) / 180) % 2 === 1;
     const landPitch = (landsSwitch ? -0.49 : 0.49) - s.takeoffPitch;
     const flipTarget = opts.flipDeg ? (opts.flipDir ?? -1) * opts.flipDeg * RAD + landPitch : 0;
-    const pitchRemaining = Math.abs(flipTarget - (s.pitch - s.takeoffPitch));
+    // signed: once past the target (the settle may land a little beyond the guess) stop pushing
+    const pitchRemaining = (flipTarget - (s.pitch - s.takeoffPitch)) * Math.sign(flipTarget || 1);
     const rollDone = Math.abs(s.roll - s.takeoffRoll) / RAD;
     if (opts.spinDeg) {
-      const coast = Math.abs(s.yawRate) / 4.2 / RAD;
-      if (yawDone + coast < opts.spinDeg - 8) inp.steer = -(opts.spinDir ?? 1);
+      // let go a little before the target: the settle finishes the half-turn
+      const coast = settleStopAngle(s.yawRate, SPIN_BRAKE * s.stats.spin) / RAD;
+      if (yawDone + coast < opts.spinDeg - 30) inp.steer = -(opts.spinDir ?? 1);
     }
     if (opts.flipDeg) {
-      const coast = Math.abs(s.pitchRate) / 3.6;
-      if (pitchRemaining - coast > 0.25) inp.pitch = opts.flipDir ?? -1;
+      const coast = settleStopAngle(s.pitchRate, FLIP_BRAKE * s.stats.flip);
+      if (pitchRemaining - coast > 0.5) inp.pitch = opts.flipDir ?? -1;
     }
     if (opts.rollDeg) {
-      const coast = Math.abs(s.rollRate) / 4.0 / RAD;
-      if (rollDone + coast < opts.rollDeg - 15) inp.roll = opts.rollDir ?? 1;
+      const coast = settleStopAngle(s.rollRate, ROLL_BRAKE) / RAD;
+      if (rollDone + coast < opts.rollDeg - 40) inp.roll = opts.rollDir ?? 1;
     }
     if (opts.grab) {
       const from = opts.grabFrom ?? 0.15;
