@@ -9,6 +9,7 @@ import { MISS_META, TIERS, rankTitle } from '@/lib/game/tiers';
 import { shareText, tierCounts } from '@/lib/game/scoring';
 import type { GameRecord } from '@/lib/store';
 import { useStore } from '@/lib/store';
+import { copyText, IS_ARTIFACT } from '@/lib/platform';
 import { Button } from '@/components/ui/Button';
 import { Card, Eyebrow } from '@/components/ui/Card';
 import { OutcomeChip, tierText } from '@/components/TierBadge';
@@ -25,7 +26,7 @@ export function ShareButton({ text, className }: { text: string; className?: str
     setBusy(true);
     try {
       const coarse = window.matchMedia('(pointer: coarse)').matches;
-      if (coarse && typeof navigator.share === 'function') {
+      if (!IS_ARTIFACT && coarse && typeof navigator.share === 'function') {
         try {
           await navigator.share({ text });
           return;
@@ -34,20 +35,7 @@ export function ShareButton({ text, className }: { text: string; className?: str
           // Fall through to the clipboard.
         }
       }
-      if (navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        const ok = document.execCommand('copy');
-        ta.remove();
-        if (!ok) throw new Error('copy failed');
-      }
+      if (!(await copyText(text))) throw new Error('copy failed');
       setDone(true);
       toast.show('Results copied to your clipboard.', 'success');
       window.setTimeout(() => setDone(false), 2000);

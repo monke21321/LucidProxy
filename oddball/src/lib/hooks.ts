@@ -45,11 +45,23 @@ export function useMediaQuery(query: string, serverValue = false): boolean {
   );
 }
 
-/** Resolved theme after applying the "system" preference. */
+function subscribeHostTheme(cb: () => void) {
+  const observer = new MutationObserver(cb);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  return () => observer.disconnect();
+}
+
+function hostTheme(): 'light' | 'dark' | null {
+  const t = document.documentElement.dataset.theme;
+  return t === 'light' || t === 'dark' ? t : null;
+}
+
+/** Resolved theme after applying the "system" preference. A host page (the artifact viewer) may set data-theme. */
 export function useResolvedTheme(): 'light' | 'dark' {
   const pref = useStore((s) => s.settings.theme);
   const systemDark = useMediaQuery('(prefers-color-scheme: dark)');
-  if (pref === 'system') return systemDark ? 'dark' : 'light';
+  const host = useSyncExternalStore(subscribeHostTheme, hostTheme, () => null);
+  if (pref === 'system') return host ?? (systemDark ? 'dark' : 'light');
   return pref;
 }
 

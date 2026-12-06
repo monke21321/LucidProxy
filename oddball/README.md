@@ -56,6 +56,14 @@ npm test           # engine, matching, bank integrity, daily rotation, scoring
 viewport, and fails on any console error or on horizontal overflow. Run it against a production server, with
 `BANK` pointing to a JSON dump of the question bank (see the header comment in the script).
 
+## Artifact build
+
+`npm run build:artifact` builds the same game as a static single-page bundle in `artifact/dist/`. It's published
+as a Claude artifact. The build reuses every view. Two stand-ins in `artifact/shims/` replace `next/link` and
+`next/navigation`: pages are addressed as `#daily`, `#archive-12`, `#prefs` and so on, because the artifact viewer
+passes only a plain `#name` to the page. In that build, `IS_ARTIFACT` in `src/lib/platform.ts` turns off Web Share
+and saves backups through the viewer's downloads capability. Copy and paste backups work everywhere.
+
 ## Stack
 
 Next.js (App Router), React, TypeScript, Tailwind CSS v4, Framer Motion, Zustand (persisted to `localStorage`),

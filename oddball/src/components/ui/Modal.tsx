@@ -34,7 +34,7 @@ export function Modal({ open, onClose, title, description, children, size = 'md'
     const t = window.setTimeout(() => {
       const first = panel.current?.querySelector<HTMLElement>('[data-autofocus]') ??
         panel.current?.querySelector<HTMLElement>(FOCUSABLE);
-      first?.focus();
+      first?.focus({ preventScroll: true });
     }, 30);
 
     const onKey = (e: KeyboardEvent) => {

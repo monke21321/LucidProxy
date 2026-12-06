@@ -2,7 +2,20 @@
 
 import { useRouter } from 'next/navigation';
 import { clsx } from 'clsx';
-import { AlertTriangle, Download, Monitor, Moon, RotateCcw, Sparkles, Sun, Trash2, Upload, Volume2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  ClipboardCopy,
+  ClipboardPaste,
+  Download,
+  Monitor,
+  Moon,
+  RotateCcw,
+  Sparkles,
+  Sun,
+  Trash2,
+  Upload,
+  Volume2,
+} from 'lucide-react';
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { CATEGORIES } from '@/lib/game/tiers';
 import { CATEGORY_IDS, type CategoryId } from '@/lib/game/types';
@@ -11,6 +24,7 @@ import { exportSchema, STORE_VERSION, type ExportFile } from '@/lib/store/schema
 import { onStorageFailure, storageFailed } from '@/lib/store/storage';
 import { useHydrated } from '@/lib/hooks';
 import { canVibrate, playCue, vibrate } from '@/lib/feedback';
+import { canSaveFiles, copyText, saveTextFile } from '@/lib/platform';
 import { Button } from '@/components/ui/Button';
 import { Segmented, Switch } from '@/components/ui/Controls';
 import { Modal } from '@/components/ui/Modal';
@@ -68,6 +82,10 @@ export function SettingsView() {
   const [confirmReset, setConfirmReset] = useState(false);
   const [vibrateSupported, setVibrateSupported] = useState(true);
   const [storageBroken, setStorageBroken] = useState(false);
+  const [canSave, setCanSave] = useState(true);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasted, setPasted] = useState('');
+  const [pasteError, setPasteError] = useState<string | null>(null);
 
   useEffect(() => {
     // Feature checks run after mount so server and client markup agree.
@@ -76,7 +94,10 @@ export function SettingsView() {
       setStorageBroken(storageFailed());
     }, 0);
     const off = onStorageFailure(setStorageBroken);
+    let live = true;
+    void canSaveFiles().then((ok) => live && setCanSave(ok));
     return () => {
+      live = false;
       window.clearTimeout(t);
       off();
     };
@@ -88,21 +109,33 @@ export function SettingsView() {
     update({ [key]: value } as Partial<Settings>);
   }
 
-  function handleExport() {
+  function backupJson() {
+    return JSON.stringify(exportData(), null, 2);
+  }
+
+  async function handleExport() {
+    if (await saveTextFile(backupName(), backupJson())) toast.show('Backup saved.', 'success');
+    else toast.show('Couldn’t save the file here — use Copy instead and keep the text somewhere safe.', 'error');
+  }
+
+  async function handleCopy() {
+    if (await copyText(backupJson())) toast.show('Backup copied. Paste it into a note or file to keep it.', 'success');
+    else toast.show('Couldn’t copy to the clipboard in this browser.', 'error');
+  }
+
+  /** Checks backup text; returns an error message, or null after staging it for confirmation. */
+  function stageBackup(text: string): string | null {
+    let raw: unknown;
     try {
-      const json = JSON.stringify(exportData(), null, 2);
-      const url = URL.createObjectURL(new Blob([json], { type: 'application/json' }));
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = backupName();
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      toast.show('Backup downloaded.', 'success');
+      raw = JSON.parse(text);
     } catch {
-      toast.show('Couldn’t create the backup file in this browser.', 'error');
+      return 'That isn’t valid JSON.';
     }
+    const parsed = exportSchema.safeParse(raw);
+    if (!parsed.success) return 'That isn’t an Oddball backup, or it is damaged.';
+    if (parsed.data.version > STORE_VERSION) return 'That backup comes from a newer version of Oddball.';
+    setPending(parsed.data);
+    return null;
   }
 
   async function handleFile(file: File | undefined) {
@@ -113,29 +146,31 @@ export function SettingsView() {
     }
     setReading(true);
     try {
-      const text = await file.text();
-      let raw: unknown;
-      try {
-        raw = JSON.parse(text);
-      } catch {
-        toast.show('That file isn’t valid JSON.', 'error');
-        return;
-      }
-      const parsed = exportSchema.safeParse(raw);
-      if (!parsed.success) {
-        toast.show('That file isn’t an Oddball backup, or it is damaged.', 'error');
-        return;
-      }
-      if (parsed.data.version > STORE_VERSION) {
-        toast.show('That backup comes from a newer version of Oddball.', 'error');
-        return;
-      }
-      setPending(parsed.data);
+      const error = stageBackup(await file.text());
+      if (error) toast.show(error, 'error');
     } catch {
       toast.show('Couldn’t read that file.', 'error');
     } finally {
       setReading(false);
       if (fileInput.current) fileInput.current.value = '';
+    }
+  }
+
+  function handlePaste() {
+    const text = pasted.trim();
+    if (!text) {
+      setPasteError('Paste the backup text first.');
+      return;
+    }
+    if (text.length > MAX_IMPORT_BYTES) {
+      setPasteError('That is too long to be an Oddball backup.');
+      return;
+    }
+    const error = stageBackup(text);
+    setPasteError(error);
+    if (!error) {
+      setPasteOpen(false);
+      setPasted('');
     }
   }
 
@@ -158,7 +193,7 @@ export function SettingsView() {
           <AlertTriangle className="mt-0.5 size-5 shrink-0" aria-hidden />
           <p className="text-sm">
             <strong>This browser is blocking storage.</strong> Settings and progress will be lost when you close the tab.
-            Download a backup below to keep them.
+            Back them up below to keep them.
           </p>
         </div>
       )}
@@ -319,10 +354,20 @@ export function SettingsView() {
           title="Your data"
           description="Oddball has no accounts. Everything lives in this browser — back it up to move it to another device."
         >
-          <Row label="Download a backup" description={`${historyCount} ${historyCount === 1 ? 'game' : 'games'}, your collection and settings, as a JSON file.`}>
-            <Button variant="secondary" icon={<Download className="size-4" />} onClick={handleExport}>
-              Download
-            </Button>
+          <Row
+            label="Back up"
+            description={`${historyCount} ${historyCount === 1 ? 'game' : 'games'}, your collection and settings, as JSON.`}
+          >
+            <div className="flex flex-wrap gap-2">
+              {canSave && (
+                <Button variant="secondary" icon={<Download className="size-4" />} onClick={() => void handleExport()}>
+                  Download
+                </Button>
+              )}
+              <Button variant="secondary" icon={<ClipboardCopy className="size-4" />} onClick={() => void handleCopy()}>
+                Copy
+              </Button>
+            </div>
           </Row>
           <Row label="Restore a backup" description="Replaces everything on this device with the backup’s contents.">
             <>
@@ -335,14 +380,26 @@ export function SettingsView() {
                 aria-hidden
                 onChange={(e) => void handleFile(e.target.files?.[0])}
               />
-              <Button
-                variant="secondary"
-                loading={reading}
-                icon={<Upload className="size-4" />}
-                onClick={() => fileInput.current?.click()}
-              >
-                Choose file
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  loading={reading}
+                  icon={<Upload className="size-4" />}
+                  onClick={() => fileInput.current?.click()}
+                >
+                  Choose file
+                </Button>
+                <Button
+                  variant="secondary"
+                  icon={<ClipboardPaste className="size-4" />}
+                  onClick={() => {
+                    setPasteError(null);
+                    setPasteOpen(true);
+                  }}
+                >
+                  Paste
+                </Button>
+              </div>
             </>
           </Row>
           <Row label="Show the welcome again" description="Replays the quick intro on the home page.">
@@ -393,6 +450,46 @@ export function SettingsView() {
             Restore
           </Button>
           <Button variant="secondary" onClick={() => setPending(null)}>
+            Cancel
+          </Button>
+        </div>
+      </Modal>
+
+      <Modal
+        open={pasteOpen}
+        onClose={() => setPasteOpen(false)}
+        title="Paste a backup"
+        description="Paste the text you copied from “Back up”. You’ll see what it contains before anything changes."
+      >
+        <label htmlFor="paste-backup" className="sr-only">
+          Backup text
+        </label>
+        <textarea
+          id="paste-backup"
+          data-autofocus
+          value={pasted}
+          onChange={(e) => {
+            setPasted(e.target.value);
+            setPasteError(null);
+          }}
+          rows={8}
+          spellCheck={false}
+          aria-invalid={!!pasteError || undefined}
+          aria-describedby={pasteError ? 'paste-error' : undefined}
+          placeholder='{"app":"oddball", …}'
+          className={clsx(
+            'w-full rounded-xl border-2 bg-paper p-3 font-mono text-sm focus:shadow-[0_0_0_4px_var(--coral)] focus:outline-none',
+            pasteError ? 'border-danger' : 'border-line',
+          )}
+        />
+        {pasteError && (
+          <p id="paste-error" role="alert" className="mt-2 text-sm font-semibold text-danger">
+            {pasteError}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap gap-3">
+          <Button onClick={handlePaste}>Check backup</Button>
+          <Button variant="secondary" onClick={() => setPasteOpen(false)}>
             Cancel
           </Button>
         </div>
