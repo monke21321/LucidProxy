@@ -36,10 +36,11 @@ Solo play, progression and replays work without the server. Multiplayer, global 
 | Carve / steer | A / D | Left stick |
 | Tuck / brake (scrub speed) | W / S | Left stick ↑ / ↓ |
 | Crouch, then release to pop | Space (hold) | A / ✕ |
-| Pre-wind while crouched | WASD | Left stick |
-| Spin (air) | A / D | Left stick |
-| Front / back flip (air) | W / S (if already held for tuck or brake, press it again) | Left stick ↑ / ↓ |
-| Roll: cork / bio / rodeo (air) | ← / → | Right stick |
+| Wind up the rotation while crouched (this is where spins and flips come from) | WASD, ← / → (W or S already held for tuck or brake: let go and press it again) | Both sticks |
+| Spin (air, a weak nudge) | A / D | Left stick |
+| Front / back flip (air, a weak nudge) | W / S | Left stick ↑ / ↓ |
+| Roll: cork / bio / rodeo (air, a weak nudge) | ← / → | Right stick |
+| Rotate faster / slower (air) | Grab, or hold a key into / against the rotation | same |
 | Tail grab | Shift | X / □, LT |
 | Japan / Mute | Q / E | LB / RB |
 | Safety / Blunt / Truck | Shift+Q / Shift+E / Q+E | combinations |
@@ -62,10 +63,15 @@ Phones and tablets get an on-screen stick and buttons, plus the low graphics pro
   - You leave the ground at a lip, or by curvature: you get launched when the terrain falls away faster than gravity can follow.
 - **Jumps:**
   - Holding Space builds pop. Releasing near the lip gives a *perfect pop*.
-  - Steering while crouched pre-winds spin, flip and roll.
-  - In the air, rotation has momentum: it builds while you hold a direction. Let go and it carries on to the nearest straight landing it can still reach (a half-turn for spins, a whole turn for flips and rolls), so let go just before the rotation you want.
-  - W or S held from the ground (tuck or brake) does not flip you; press it again in the air to flip.
+  - Steering while crouched winds up spin, flip and roll. That wind-up, plus how you were carving and the kicker's own curve, becomes your angular momentum at take-off.
+  - In the air the rider is a rigid body (`src/game/physics/rigid.ts`). Angular momentum is conserved, so a spin keeps going at the same rate after you let go. Nothing stops it at a "nice" angle for you: you land wherever the rotation has got to.
+  - Your body shape changes the moment of inertia. Grabbing or holding a key into the rotation tucks you and spins you faster; holding against it opens you up and slows you down. The keys can also nudge the rotation, but only weakly: a held spin with no wind-up gets you roughly a 360–540.
+  - Flips and rolls are pushed about the direction you took off in, so W is still "forwards" halfway through a spin. Off-axis wind-ups precess into corks and rodeos.
+  - With no tilt keys held, a balance reflex gently brings the body back upright, the way a rider spots a landing. It is torque-limited, so it can't rescue a big over-rotation.
+  - W or S held from the approach (tuck or brake) does not wind up a flip. Let go and press it again while crouched to throw one.
   - Each jump has a designed speed window. The HUD speed guide predicts your lip speed.
+- **Body collision:** the body is a set of collision spheres (head, chest, hips, knees, hands and the ski tips and tails), and they bend with your crouch. In the air, if your head, chest, hips or knees touch the snow, or a ski tip or tail digs in while you're well off the slope, you crash. A crash is a rigid-body tumble in which every sphere collides with friction and a little bounce, so the body rolls and slides over the snow instead of sinking into it.
+- **Rails:** you lock on wherever your skis cross the rail, at whatever angle they were at, so you need to be lined up and come down on top (hitting the side clips you off). Balance is an inverted pendulum that starts from how off-centre and how fast sideways you came in. Lean against it with A / D. Lose it and you slip off sideways into the air rather than crashing automatically. Boxes are wider and more forgiving. Switch-ups take a moment, and you can spin off with a wind-up.
 - **Landing** is judged on how far your body is from upright, how far your skis are from your direction of travel, how hard you hit, and whether you were still grabbing. The result is *perfect*, *clean*, *sketchy* or a crash.
 - **Tricks** (`src/game/tricks/tricks.ts`) are classified from the rotation you actually did, not from button presses:
   - spins from 180 to 1440 and beyond

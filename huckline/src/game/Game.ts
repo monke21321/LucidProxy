@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { Skier, emptyInput, DEFAULT_STATS, type SkiStats, type SkierInput } from './physics/skier';
 import { PHYS_DT } from './physics/constants';
+import { COM } from './physics/rigid';
 import { TrickTracker, type TrickEvent, type TrickResult, type RunStats } from './tricks/tricks';
 import { Environment } from './render/environment';
 import { buildTerrain, buildFeatures } from './render/terrainMesh';
@@ -66,6 +67,14 @@ type Listener = (payload: unknown) => void;
 
 const _v = new THREE.Vector3();
 const _side = new THREE.Vector3();
+const _focus = new THREE.Vector3();
+
+/** Where the camera follows: under the centre of mass, so flips and tumbles don't swing the view around. */
+function cameraFocus(pos: THREE.Vector3, q: THREE.Quaternion, out: THREE.Vector3): THREE.Vector3 {
+  out.copy(COM).applyQuaternion(q).add(pos);
+  out.y -= COM.y;
+  return out;
+}
 
 export class Game {
   renderer: THREE.WebGLRenderer;
@@ -631,7 +640,7 @@ export class Game {
     if (!this.wasGrounded && grounded) this.sprayAcc = 0;
     this.wasGrounded = grounded;
 
-    this.rig.update(dt, { pos: sk.pos, vel: sk.vel, airborne: sk.mode === 'air', crashed: sk.mode === 'crashed' });
+    this.rig.update(dt, { pos: cameraFocus(sk.pos, sk.q, _focus), vel: sk.vel, airborne: sk.mode === 'air', crashed: sk.mode === 'crashed' });
     this.updateHud();
   }
 
@@ -709,6 +718,6 @@ export class Game {
     this.replayModel.update(dt, this.replayPose, this.replayPos, this.replayQ);
     const vel = replayVelocity(r, this.replayTime, _v);
     if (this.rig.mode === 'orbit') this.rig.orbitAngle += dt * 0.3 * (this.replayPlaying ? 1 : 0.3);
-    this.rig.update(dt, { pos: this.replayPos, vel, airborne: this.replayPose.mode === 'air', crashed: this.replayPose.mode === 'crashed' });
+    this.rig.update(dt, { pos: cameraFocus(this.replayPos, this.replayQ, _focus), vel, airborne: this.replayPose.mode === 'air', crashed: this.replayPose.mode === 'crashed' });
   }
 }

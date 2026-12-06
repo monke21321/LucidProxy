@@ -39,6 +39,7 @@ export interface PoseState {
   mode: SkierMode | 'sit';
   crouch: number;
   lean: number;
+  /** Ground tuck, or in the air the body shape: positive tucked in, negative opened out. */
   tuck: number;
   grab: GrabType | null;
   grabBlend: number;
@@ -59,9 +60,11 @@ export function emptyPose(): PoseState {
 
 export function poseFromSkier(s: Skier, out: PoseState = emptyPose()): PoseState {
   out.mode = s.mode;
-  out.crouch = Math.min(1, s.charge * 0.8 + (s.mode === 'air' ? 0.22 : 0));
+  const air = s.mode === 'air';
+  // in the air the drawn crouch matches the one the body's collision spheres use
+  out.crouch = air ? Math.min(1, s.airCrouch()) : Math.min(1, s.charge * 0.8);
   out.lean = s.mode === 'ground' ? s.lean : 0;
-  out.tuck = s.tuck;
+  out.tuck = air ? s.shapeTuck * 0.6 - s.shapeOpen : s.tuck;
   out.grab = s.grab;
   out.grabBlend = s.grabBlend;
   out.butterPress = s.butterPress;
@@ -365,8 +368,10 @@ export class SkierModel {
     const touchSnow = !sit && pose.mode !== 'rail';
 
     const crouch = Math.min(1, sm.crouch + sm.comp * 0.7);
-    let hipY = 0.93 - 0.3 * crouch - 0.16 * sm.tuck;
-    let pitch = 0.16 + 0.5 * crouch + 0.55 * sm.tuck;
+    const tuckIn = Math.max(0, sm.tuck);
+    const openOut = Math.max(0, -sm.tuck);
+    let hipY = 0.93 - 0.3 * crouch - 0.16 * tuckIn;
+    let pitch = 0.16 + 0.5 * crouch + 0.55 * tuckIn - 0.12 * openOut;
     const gp = this.curGrab ? GRAB_POSES[this.curGrab] : null;
     const g = gp ? sm.grab : 0;
     if (gp) {
@@ -474,8 +479,10 @@ export class SkierModel {
       const s = i === 0 ? 1 : -1;
       const sh = chest.clone().add(new THREE.Vector3(s * 0.2, -0.05, 0).applyQuaternion(torsoQ));
       let hand = new THREE.Vector3(s * 0.34, sm.hipY + 0.12, 0.32);
-      if (sm.tuck > 0.05) hand.lerp(new THREE.Vector3(s * 0.13, sm.hipY + 0.32, 0.52), sm.tuck);
       if (air) hand.lerp(new THREE.Vector3(s * 0.45, sm.hipY + 0.28, 0.2), 0.6);
+      if (tuckIn > 0.05) hand.lerp(new THREE.Vector3(s * 0.13, sm.hipY + 0.32, 0.52), tuckIn);
+      // opened out against a rotation: arms wide
+      if (openOut > 0.05) hand.lerp(new THREE.Vector3(s * 0.72, chest.y + 0.05, 0.02), openOut * 0.9);
       if (sm.rail > 0.01) hand.lerp(new THREE.Vector3(s * 0.7, chest.y - 0.05 + s * pose.railBalance * 0.25, 0.08), sm.rail);
       if (sm.brake > 0.05) hand.lerp(new THREE.Vector3(s * 0.4, sm.hipY + 0.2, 0.35).applyAxisAngle(UP, -brakeYaw * 0.75), sm.brake);
       if (sit) hand.set(s * 0.25, 0.15, 0.3);

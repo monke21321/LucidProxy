@@ -85,8 +85,8 @@ test('real jumps: spins, flips, corks and grabs are detected from the simulation
     { label: 'cork 720', ramp: 'Large Jump', v: 13, policy: { spinDeg: 720, rollDeg: 360 }, expect: /^Left Cork 720$/ },
     { label: 'misty', ramp: 'Large Jump', v: 13, policy: { spinDeg: 540, spinDir: -1, flipDeg: 360, flipDir: 1, pop: true }, expect: /^Right Misty 540$/ },
     { label: 'rodeo', ramp: 'Large Jump', v: 13, policy: { spinDeg: 540, flipDeg: 360, flipDir: -1, pop: true }, expect: /^Left Rodeo 540$/ },
-    { label: '1080 mute', ramp: 'Large Jump', v: 13, policy: { spinDeg: 1080, pop: true, windup: true, grab: 'mute', grabFrom: 0.4, grabFor: 0.7 }, expect: /^Left 1080 Mute$/ },
-    { label: 'double cork', ramp: 'Pro Jump', v: 14.5, policy: { spinDeg: 1080, rollDeg: 720, pop: true, windup: true }, expect: /^Left Double Cork 1080$/ },
+    { label: '1080 mute', ramp: 'Large Jump', v: 13, policy: { spinDeg: 1080, grab: 'mute', grabFrom: 0.4, grabFor: 0.7 }, expect: /^Left 1080 Mute$/ },
+    { label: 'double cork', ramp: 'Pro Jump', v: 14.5, policy: { spinDeg: 1080, rollDeg: 720 }, expect: /^Left Double Cork 1080$/ },
     { label: 'double backflip', ramp: 'Pro Jump', v: 14.5, policy: { flipDeg: 720, flipDir: -1, pop: true }, expect: /^Double Backflip$/ },
     { label: 'japan', ramp: 'Small Jump', v: 10.5, policy: { spinDeg: 360, grab: 'japan', pop: true }, expect: /^Left 360 Japan$/ },
   ];

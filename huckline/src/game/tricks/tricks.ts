@@ -1,6 +1,7 @@
 // Trick detection, naming and scoring. Tricks are classified from the rotation
-// the rider actually performed in the air (accumulated yaw / pitch / roll) and
-// the grabs they actually held, then scored and fed into the combo system.
+// the rider's body actually went through in the air (how far it turned, how many
+// times it went upside down and about which axis) and the grabs actually held,
+// then scored and fed into the combo system.
 
 import type {
   Skier,
@@ -107,6 +108,43 @@ export function classifyAir(params: {
     base = `${mult}${type} ${spinDeg}`;
   }
   return { spinDeg, direction, flips, rolls, inversions, offAxis, base };
+}
+
+/**
+ * Classify a flight from what the body did: the spin it turned through (continuous yaw), how
+ * many times it went upside down, and whether those inversions came from flipping (about the
+ * take-off side axis, + = forwards) or rolling (about the take-off forward axis).
+ */
+export function classifyFlight(m: {
+  totalYaw: number;
+  inversions: number;
+  flipAcc: number;
+  rollAcc: number;
+  maxTilt: number;
+  sideways: boolean;
+}): AirClassification {
+  const inv = m.inversions;
+  const flipDom = Math.abs(m.flipAcc) >= Math.abs(m.rollAcc);
+  return classifyAir({
+    totalYaw: m.totalYaw,
+    totalPitch: inv > 0 && flipDom ? (m.flipAcc >= 0 ? 1 : -1) * inv * Math.PI * 2 : 0,
+    totalRoll: inv > 0 && !flipDom ? (m.rollAcc >= 0 ? 1 : -1) * inv * Math.PI * 2 : 0,
+    maxTilt: m.maxTilt,
+    // a back flip thrown with a lot of roll in it goes over the shoulder: a bio
+    maxRollDelta: inv > 0 && flipDom && Math.abs(m.rollAcc) > 0.45 * Math.abs(m.flipAcc) ? 90 : 0,
+    sideways: m.sideways,
+  });
+}
+
+function classifySkier(s: Skier, sideways: boolean): AirClassification {
+  return classifyFlight({
+    totalYaw: s.yaw - s.takeoffYaw,
+    inversions: s.inversions,
+    flipAcc: s.flipAcc,
+    rollAcc: s.rollAcc,
+    maxTilt: s.maxTilt,
+    sideways,
+  });
 }
 
 export function spinPoints(spinDeg: number): number {
@@ -270,8 +308,6 @@ export class TrickTracker implements SkierObserver {
   private takeoff: TakeoffInfo | null = null;
   private grabs: GrabSeg[] = [];
   private curGrab: GrabSeg | null = null;
-  private maxTilt = 0;
-  private maxRollDelta = 0;
   airborne = false;
   private railActive = false;
   private butterActive = false;
@@ -307,8 +343,6 @@ export class TrickTracker implements SkierObserver {
     this.takeoff = info;
     this.grabs = [];
     this.curGrab = null;
-    this.maxTilt = 0;
-    this.maxRollDelta = 0;
     this.airborne = true;
     this.live = { spinDeg: 0, inversions: 0, grab: '', airTime: 0 };
     void s;
@@ -329,19 +363,7 @@ export class TrickTracker implements SkierObserver {
       }
       this.curGrab.time += dt;
     } else this.closeGrab();
-    // tilt
-    const upY = 1 - 2 * (s.q.x * s.q.x + s.q.z * s.q.z); // body-up . world-up
-    const tilt = (Math.acos(Math.max(-1, Math.min(1, upY))) * 180) / Math.PI;
-    if (tilt < 100) this.maxTilt = Math.max(this.maxTilt, tilt);
-    this.maxRollDelta = Math.max(this.maxRollDelta, Math.abs(s.roll - s.takeoffRoll) * (180 / Math.PI));
-    const c = classifyAir({
-      totalYaw: s.yaw - s.takeoffYaw,
-      totalPitch: s.pitch - s.takeoffPitch,
-      totalRoll: s.roll - s.takeoffRoll,
-      maxTilt: this.maxTilt,
-      maxRollDelta: this.maxRollDelta,
-      sideways: this.takeoff.sideways,
-    });
+    const c = classifySkier(s, this.takeoff.sideways);
     this.live.spinDeg = Math.floor((Math.abs(s.yaw - s.takeoffYaw) * (180 / Math.PI)) / 180) * 180;
     this.live.inversions = c.inversions;
     this.live.grab = s.grab ? GRAB_NAMES[s.grab] : '';
@@ -366,14 +388,7 @@ export class TrickTracker implements SkierObserver {
     this.takeoff = null;
     this.emit({ type: 'land', quality: info.quality, small: info.small, impact: info.impact });
     if (!to) return;
-    const c = classifyAir({
-      totalYaw: s.yaw - s.takeoffYaw,
-      totalPitch: s.pitch - s.takeoffPitch,
-      totalRoll: s.roll - s.takeoffRoll,
-      maxTilt: this.maxTilt,
-      maxRollDelta: this.maxRollDelta,
-      sideways: to.sideways,
-    });
+    const c = classifySkier(s, to.sideways);
     const grabTime = this.grabs.reduce((a, g) => a + g.time, 0);
     const isTrick = c.spinDeg >= 180 || c.inversions > 0 || this.grabs.length > 0 || info.airTime >= 1.0;
     if (!isTrick || (info.small && c.spinDeg < 180 && c.inversions === 0)) return;

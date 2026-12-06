@@ -1,7 +1,7 @@
-// Skier physics: momentum-based carving, skidding, jump charging, airborne
-// rotation with momentum, landing evaluation, rail grinding with balance,
-// butters and crashes. Pure simulation (no rendering), deterministic for a
-// given input sequence, stepped at a fixed rate.
+// Skier physics: momentum-based carving, skidding, jump charging, rigid-body flight (angular
+// momentum from the take-off, body shape, weak air control), landing evaluation, rail sliding
+// with a balance pendulum, butters, and crashes that tumble as a rigid body on the snow.
+// Pure simulation (no rendering), deterministic for a given input sequence, fixed rate.
 
 import { Vector3, Quaternion, Euler, Matrix4 } from 'three';
 import {
@@ -18,22 +18,26 @@ import {
   POP_MIN,
   POP_MAX,
   CHARGE_TIME,
-  SPIN_MAX,
-  FLIP_MAX,
-  ROLL_MAX,
-  SPIN_ACCEL,
-  FLIP_ACCEL,
-  ROLL_ACCEL,
-  SPIN_DAMP,
-  FLIP_DAMP,
-  ROLL_DAMP,
-  SPIN_BRAKE,
-  FLIP_BRAKE,
-  ROLL_BRAKE,
-  SETTLE_RESP,
-  SETTLE_LATE,
+  WIND_SPIN,
+  WIND_FLIP,
+  WIND_ROLL,
+  TQ_SPIN,
+  TQ_FLIP,
+  TQ_ROLL,
+  TQ_LEAN,
+  REFLEX_TORQUE,
+  REFLEX_RANGE,
+  REFLEX_MAX_RATE,
+  REFLEX_YAW_TORQUE,
+  REFLEX_YAW_RANGE,
+  CARVE_CARRY,
+  KICK_CARRY,
   RAIL_FRICTION,
   BOX_FRICTION,
+  RAIL_FALL_ANGLE,
+  RAIL_STIFFNESS,
+  RAIL_CONTROL,
+  RAIL_SWITCH_TIME,
   CRASH_IMPACT,
   HARD_IMPACT,
 } from './constants';
@@ -52,7 +56,8 @@ import {
   type RampFeature,
 } from '../world/course';
 import { WORLD, centerX, halfWidth } from '../world/terrain';
-import { clamp } from '../world/noise';
+import { clamp, hash2 } from '../world/noise';
+import { COM, bodyOmega, bodyTouchingSnow, inertiaFor, integrateOrientation, momentumFor, skiEndInSnow, stepTumble } from './rigid';
 
 export type SkierMode = 'ground' | 'air' | 'rail' | 'crashed' | 'frozen';
 export type GrabType = 'mute' | 'japan' | 'tail' | 'safety' | 'truck' | 'blunt';
@@ -154,6 +159,8 @@ export interface SkierObserver {
 
 const Y_AXIS = new Vector3(0, 1, 0);
 const TWO_PI = Math.PI * 2;
+/** how crumpled the body is while tumbling (for its collision spheres) */
+export const CRASH_CROUCH = 0.8;
 
 function wrapPi(a: number): number {
   a = (a + Math.PI) % TWO_PI;
@@ -166,40 +173,14 @@ function residual(a: number, period: number): number {
   return a - Math.round(a / period) * period;
 }
 
-/** Angle (rad) a rotation at `rate` takes to stop under the settle's braking. */
-export function settleStopAngle(rate: number, brake: number): number {
-  return (rate * rate) / (2 * brake);
-}
-
-/**
- * Finishes a rotation once its key is let go. At release it picks the straight orientation
- * (a multiple of `period` from the landing attitude) nearest to where the rotation can stop,
- * then follows a braking profile into it: no reversing unless the release was only a little
- * late, and never faster than the rider was turning.
- */
-class AxisSettle {
-  private k: number | null = null;
-  private cap = 0;
-
-  reset() {
-    this.k = null;
-  }
-
-  /** x: rotation measured from the landing attitude (rad). Returns the new rate. */
-  step(x: number, r: number, period: number, brake: number, minRate: number, coast: number | null, dt: number): number {
-    if (this.k === null) {
-      const dir = Math.sign(r);
-      // coast: how far a pre-wound rotation carries on its own; otherwise the braking distance
-      const stop = x + dir * (coast ?? settleStopAngle(r, brake));
-      let k = Math.round(stop / period);
-      if (Math.abs(r) > 1.5 && (k * period - x) * dir < -SETTLE_LATE) k += dir;
-      this.k = k;
-      this.cap = Math.max(Math.abs(r), minRate);
-    }
-    const e = this.k * period - x;
-    const want = Math.sign(e) * Math.min(Math.sqrt(2 * brake * Math.abs(e)), this.cap);
-    return r + (want - r) * (1 - Math.exp(-SETTLE_RESP * dt));
-  }
+/** Smooth deterministic wobble in -1..1 (value noise over time). */
+function wobble(t: number, seed: number): number {
+  const i = Math.floor(t);
+  const f = t - i;
+  const u = f * f * (3 - 2 * f);
+  const a = hash2(i, seed) * 2 - 1;
+  const b = hash2(i + 1, seed) * 2 - 1;
+  return a + (b - a) * u;
 }
 
 // scratch
@@ -213,6 +194,14 @@ const _tmp2 = new Vector3();
 const _q = new Quaternion();
 const _e = new Euler(0, 0, 0, 'YXZ');
 const _mat = new Matrix4();
+const _com = new Vector3();
+const _wb = new Vector3();
+const _w = new Vector3();
+const _tq = new Vector3();
+const _up = new Vector3();
+const _side = new Vector3();
+const _fwd = new Vector3();
+const _qm = new Quaternion();
 const _railList: RailFeature[] = [];
 const _hit = {} as RailHit;
 const _hit2 = {} as RailHit;
@@ -233,20 +222,46 @@ export class Skier {
   q = new Quaternion();
   switchStance = false;
 
-  // air state (Euler accumulators: yaw about world Y, pitch about body X, roll about body Z)
+  // air state. The body is a rigid body: angular momentum L (world, about the centre of mass)
+  // is what the take-off gave it plus air-control and reflex torques; the angular velocity
+  // follows from L and the current inertia, which changes with the body shape.
+  L = new Vector3();
+  /** world angular velocity (rad/s) */
+  omega = new Vector3();
+  inertia = inertiaFor(0, 0, new Vector3());
+  /** body shape in the air: knees / arms pulled in (0..1) and spread out (0..1) */
+  shapeTuck = 0;
+  shapeOpen = 0;
+  /** body heading (yaw about world Y, + = left); in the air the take-off heading plus the spin so far */
   yaw = 0;
-  pitch = 0;
-  roll = 0;
+  /** rates about world up, body X and body Z (rad/s) */
   yawRate = 0;
   pitchRate = 0;
   rollRate = 0;
   airTime = 0;
   takeoffYaw = 0;
-  takeoffPitch = 0;
-  takeoffRoll = 0;
   takeoffY = 0;
   maxHeight = 0;
   fromRail = false;
+  /** times the rider went upside down this air (body up pointing below the horizon) */
+  inversions = 0;
+  /** body has been upright since the last inversion (the next one can count) */
+  invArmed = true;
+  /** rotation since take-off about world up, the take-off side axis (+ = front) and forward axis (rad) */
+  spinAcc = 0;
+  flipAcc = 0;
+  rollAcc = 0;
+  /** rate the spin is going at now (rad/s, + = left) */
+  spinRate = 0;
+  private lastHeading = 0;
+  private headingValid = false;
+  private toSide = new Vector3(1, 0, 0);
+  private toFwd = new Vector3(0, 0, 1);
+  /** most tilted the body got without going upside down (deg) */
+  maxTilt = 0;
+  /** the rider threw a flip / roll or a spin this air: the reflex stays out of the way of it */
+  private commitTilt = false;
+  private commitSpin = false;
 
   // jump charge & pre-wind
   charging = false;
@@ -256,13 +271,10 @@ export class Skier {
   windRoll = 0;
   /** W/S held since the ground (tuck / brake): ignored for flips until it is let go and pressed again */
   private pitchLatch = 0;
-  private settleSpin = new AxisSettle();
-  private settleFlip = new AxisSettle();
-  private settleRoll = new AxisSettle();
-  /** rotation keys pressed since take-off (until then a pre-wound rotation carries on its own) */
-  private airSpun = false;
-  private airFlipped = false;
-  private airRolled = false;
+  /** heading change rate on the ground (rad/s) and the turning of the snow under the skis */
+  private headingRate = 0;
+  private groundSpin = new Vector3();
+  private prevNormal = new Vector3(0, 1, 0);
   groundTime = 0;
 
   // grabs
@@ -292,18 +304,26 @@ export class Skier {
   railSpeed = 0;
   railTime = 0;
   railStartAlong = 0;
+  /** lean off the rail, -1..1 of the angle at which the rider slips off */
   railBalance = 0;
   railBalanceVel = 0;
   railMaxBalance = 0;
+  /** lean angle (rad, + toward the rail's left side) and its rate */
+  railLean = 0;
+  railLeanVel = 0;
   railYawOffset = 0; // body yaw relative to rail direction
+  /** sideways offset of the feet from the rail centre line (boxes are wide) */
+  railOffset = 0;
   railDir = new Vector3(0, 0, 1);
   railSwitchUps = 0;
+  private railSwitchLeft = 0;
+  private railSwitchCooldown = 0;
   private railSeed = 1;
+  private leftRail: RailFeature | null = null;
 
   // crash
   crashTime = 0;
   crashReason = '';
-  private crashSpin = new Vector3();
 
   finished = false;
   time = 0;
@@ -342,7 +362,14 @@ export class Skier {
     this.lean = 0;
     this.crashTime = 0;
     this.yawRate = this.pitchRate = this.rollRate = 0;
+    this.L.set(0, 0, 0);
+    this.omega.set(0, 0, 0);
+    this.shapeTuck = this.shapeOpen = 0;
+    this.headingRate = 0;
+    this.groundSpin.set(0, 0, 0);
+    this.leftRail = null;
     groundNormal(p.x, p.z, this.normal);
+    this.prevNormal.copy(this.normal);
     this.updateGroundOrientation(1);
   }
 
@@ -419,6 +446,10 @@ export class Skier {
     this.groundTime += dt;
     groundNormal(this.pos.x, this.pos.z, _n);
     this.normal.lerp(_n, 1 - Math.exp(-14 * dt)).normalize();
+    // how fast the snow under the skis is turning the rider over (kicker transitions)
+    _tmp.crossVectors(this.prevNormal, this.normal).divideScalar(dt);
+    this.groundSpin.lerp(_tmp, 1 - Math.exp(-20 * dt));
+    this.prevNormal.copy(this.normal);
 
     const speed = this.vel.length();
 
@@ -472,6 +503,7 @@ export class Skier {
     }
     const dHeading = -input.steer * steerRate * dt;
     this.heading += dHeading;
+    this.headingRate += (dHeading / dt - this.headingRate) * (1 - Math.exp(-15 * dt));
     if (this.butterActive) this.butterSpin += dHeading;
 
     // ---- tangent-space velocity
@@ -576,10 +608,10 @@ export class Skier {
     if (gap > stick || curvatureLaunch) {
       // the ground falls away: we are airborne
       const fromLip = !!onRampRec && onRampRec.s > onRampRec.ramp.Lt - 1.5;
-      this.enterAir(false, false, fromLip ? onRampRec!.ramp : null);
-      if (this.charging && fromLip) {
+      const held = this.charging;
+      this.enterAir(held && fromLip, false, fromLip ? onRampRec!.ramp : null);
+      if (held && fromLip) {
         // held the pop through the lip: auto-pop, late timing
-        this.charging = false;
         this.applyPopImpulse(_n, 0.72, false);
       }
       return;
@@ -645,35 +677,55 @@ export class Skier {
   private enterAir(popped: boolean, perfectPop: boolean, ramp: RampFeature | null) {
     if (this.butterActive) this.endButter();
     const wasRail = this.mode === 'rail';
+    const st = this.stats;
     this.mode = 'air';
     this.acSmooth = 0;
     this.airTime = 0;
     this.groundTime = 0;
     this.charging = false;
-    // initialise Euler accumulators from the current body orientation
+    // heading at take-off: continuous with the ground heading
     _e.setFromQuaternion(this.q, 'YXZ');
-    this.yaw = _e.y;
-    this.pitch = _e.x;
-    this.roll = _e.z;
-    if (!wasRail) {
-      // keep yaw continuous with the heading
-      this.yaw = this.heading + wrapPi(_e.y - this.heading);
-    }
+    this.yaw = wasRail ? _e.y : this.heading + wrapPi(_e.y - this.heading);
     this.takeoffYaw = this.yaw;
-    this.takeoffPitch = this.pitch;
-    this.takeoffRoll = this.roll;
     this.takeoffY = this.pos.y;
     this.maxHeight = 0;
     this.fromRail = wasRail;
-    // pre-wound rotation becomes the initial angular velocity
-    this.yawRate = this.windSpin * SPIN_MAX * 0.78 * this.stats.spin;
-    this.pitchRate = this.windFlip * FLIP_MAX * 0.6 * this.stats.flip;
-    this.rollRate = this.windRoll * ROLL_MAX * 0.6;
+    this.inversions = 0;
+    this.invArmed = true;
+    this.spinAcc = this.flipAcc = this.rollAcc = 0;
+    this.lastHeading = this.yaw;
+    this.headingValid = true;
+    this.maxTilt = 0;
+    this.toFwd.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    this.toSide.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+
+    // angular momentum at take-off: the wind-up the rider threw (twist about the body's long
+    // axis, flip about its side axis, roll about its forward axis), the turn they were carving
+    // and part of the kicker's transition
+    this.shapeTuck = this.shapeOpen = 0;
+    inertiaFor(0, 0, this.inertia);
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    _side.set(1, 0, 0).applyQuaternion(this.q);
+    _fwd.set(0, 0, 1).applyQuaternion(this.q);
+    // (spins are thrown about the vertical: the rider sets the axis, not the kicker's tilt)
+    _w.set(0, this.windSpin * WIND_SPIN * st.spin, 0);
+    _w.addScaledVector(_side, this.windFlip * WIND_FLIP * st.flip);
+    _w.addScaledVector(_fwd, this.windRoll * WIND_ROLL * st.flip);
+    if (!wasRail) {
+      _w.y += this.headingRate * CARVE_CARRY;
+      _tmp.copy(this.groundSpin);
+      _tmp.y = 0;
+      _w.addScaledVector(_tmp, KICK_CARRY);
+    }
+    momentumFor(this.q, _w, this.inertia, this.L);
+    this.omega.copy(_w);
+    this.commitTilt = Math.abs(this.windFlip) > 0.3 || Math.abs(this.windRoll) > 0.3;
+    this.commitSpin = Math.abs(this.windSpin) > 0.3;
     this.windSpin = this.windFlip = this.windRoll = 0;
-    this.settleSpin.reset();
-    this.settleFlip.reset();
-    this.settleRoll.reset();
-    this.airSpun = this.airFlipped = this.airRolled = false;
+    this.headingRate = 0;
+    this.groundSpin.set(0, 0, 0);
+    this.trackRates();
+
     const travelYaw = Math.atan2(this.vel.x, this.vel.z);
     const rel = wrapPi(this.yaw - travelYaw);
     const sideways = Math.abs(Math.abs(rel) - Math.PI / 2) < Math.PI / 4;
@@ -687,15 +739,36 @@ export class Skier {
     });
   }
 
+  /** Rates about world up, body X and body Z from the angular velocity. */
+  private trackRates() {
+    this.yawRate = this.omega.y;
+    this.spinRate = this.omega.y;
+    this.pitchRate = this.omega.dot(_tmp.set(1, 0, 0).applyQuaternion(this.q));
+    this.rollRate = this.omega.dot(_tmp.set(0, 0, 1).applyQuaternion(this.q));
+  }
+
+  /**
+   * Spin since take-off (rad, + = left): the rotation about the vertical, made to agree with
+   * where the skis point now (which decides a regular or switch landing).
+   */
+  spinTotal(): number {
+    _fwd.set(0, 0, 1).applyQuaternion(this.q);
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    if (_up.y < 0.3 || Math.hypot(_fwd.x, _fwd.z) < 0.3) return this.spinAcc;
+    const h = wrapPi(Math.atan2(_fwd.x, _fwd.z) - this.takeoffYaw);
+    return h + TWO_PI * Math.round((this.spinAcc - h) / TWO_PI);
+  }
+
   // ------------------------------------------------------------------
   private stepAir(input: SkierInput, dt: number) {
     const st = this.stats;
     this.airTime += dt;
-    // ballistic flight with drag
+    // the centre of mass flies ballistically (with drag); the body turns about it
+    _com.copy(COM).applyQuaternion(this.q).add(this.pos);
     const sp = this.vel.length();
     this.vel.y -= GRAVITY * dt;
     this.vel.addScaledVector(this.vel, -DRAG_AIR * sp * dt);
-    this.pos.addScaledVector(this.vel, dt);
+    _com.addScaledVector(this.vel, dt);
 
     // grabs
     const grabIn = input.grab;
@@ -705,93 +778,132 @@ export class Skier {
     }
     if (this.grab) this.grabTime += dt;
     this.grabBlend += ((this.grab ? 1 : 0) - this.grabBlend) * (1 - Math.exp(-11 * dt));
-    const tight = this.grab ? 1.1 : 1;
 
-    // rotation with momentum
     const spinIn = -input.steer;
     const flipIn = this.flipInput(input);
     const rollIn = input.roll;
-    if (Math.abs(spinIn) > 0.1) {
-      const target = spinIn * SPIN_MAX * st.spin * tight;
-      // don't slow a faster pre-wound spin in the same direction
-      if (!(Math.sign(target) === Math.sign(this.yawRate) && Math.abs(this.yawRate) > Math.abs(target))) {
-        this.yawRate += (target - this.yawRate) * (1 - Math.exp(-SPIN_ACCEL * dt));
-      }
+
+    // body shape: a grab pulls the knees in, throwing the arms into a rotation wraps up, pulling
+    // against it opens up. Angular momentum is conserved, so tucked turns faster, open slower.
+    // "Into" is judged on the twist about the long axis and on the swing of the long axis
+    // (flipping / rolling, measured against the take-off directions).
+    bodyOmega(this.q, this.L, this.inertia, _wb);
+    _w.copy(_wb).applyQuaternion(this.q);
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    const twist0 = _w.dot(_up);
+    _tmp2.copy(_w).addScaledVector(_up, -twist0);
+    const into = (inp: number, w: number) => (Math.abs(inp) < 0.1 ? 0 : Math.abs(w) < 0.6 || Math.sign(inp) === Math.sign(w) ? 1 : -1);
+    const sI = into(spinIn, twist0);
+    const fI = into(flipIn, _tmp2.dot(this.toSide));
+    const rI = into(rollIn, _tmp2.dot(this.toFwd));
+    let tuckT = this.grab ? 1 : 0;
+    if (fI > 0 || rI > 0) tuckT = Math.max(tuckT, 0.75);
+    else if (sI > 0) tuckT = Math.max(tuckT, 0.35);
+    const openT = sI < 0 || fI < 0 || rI < 0 ? 1 : 0;
+    const kShape = 1 - Math.exp(-9 * dt);
+    this.shapeTuck += (tuckT - this.shapeTuck) * kShape;
+    this.shapeOpen += (openT - this.shapeOpen) * kShape;
+    inertiaFor(this.shapeTuck, this.shapeOpen, this.inertia);
+
+    // air control: torques from swinging the arms and hips, weak next to what the take-off gave.
+    // The spin key twists the body about its long axis; flip and roll throw it over relative to
+    // the direction of travel (so they still mean the same thing once the body has turned).
+    const hands = this.grab ? 0.6 : 1;
+    _tq.copy(_up).multiplyScalar(spinIn * TQ_SPIN * st.spin);
+    _tq.addScaledVector(this.toSide, flipIn * TQ_FLIP * st.flip + input.lean * TQ_LEAN);
+    _tq.addScaledVector(this.toFwd, rollIn * TQ_ROLL * st.flip);
+    this.L.addScaledVector(_tq, dt * hands);
+
+    // balance reflex: level the skis to the snow below and line them up with the direction of
+    // travel. Only for small errors and slow rotations, and only as strong as a body can be.
+    groundNormal(_com.x, _com.z, _n);
+    this.normal.lerp(_n, 1 - Math.exp(-4 * dt)).normalize();
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    bodyOmega(this.q, this.L, this.inertia, _wb);
+    _w.copy(_wb).applyQuaternion(this.q);
+    const tiltKeys = Math.abs(flipIn) > 0.1 || Math.abs(rollIn) > 0.1 || Math.abs(input.lean) > 0.1;
+    if (Math.abs(flipIn) > 0.1 || Math.abs(rollIn) > 0.1) this.commitTilt = true;
+    if (Math.abs(spinIn) > 0.1) this.commitSpin = true;
+    // a thrown flip is left alone until it has been over and the landing comes back into view
+    const spotting = !this.commitTilt || (this.inversions > 0 && this.invArmed);
+    _tmp.crossVectors(_up, this.normal);
+    const sinE = _tmp.length();
+    const err = Math.atan2(sinE, _up.dot(this.normal));
+    _tmp2.copy(_w).addScaledVector(_up, -_w.dot(_up)); // flipping / rolling part of the rotation
+    const perpRate = _tmp2.length();
+    if (!tiltKeys && spotting && err < REFLEX_RANGE && perpRate < REFLEX_MAX_RATE) {
+      const fade = Math.min(1, (REFLEX_RANGE - err) / 0.3) * Math.min(1, (REFLEX_MAX_RATE - perpRate) / 0.8);
+      if (sinE > 1e-6) _tmp.multiplyScalar(err / sinE);
+      _tq.copy(_tmp).multiplyScalar(3.2).sub(_tmp2).multiplyScalar(this.inertia.x * 7);
+      const max = REFLEX_TORQUE * fade * hands;
+      if (_tq.lengthSq() > max * max) _tq.setLength(max);
+      this.L.addScaledVector(_tq, dt);
     }
-    if (Math.abs(flipIn) > 0.1) {
-      const target = flipIn * FLIP_MAX * st.flip * tight;
-      if (!(Math.sign(target) === Math.sign(this.pitchRate) && Math.abs(this.pitchRate) > Math.abs(target))) {
-        this.pitchRate += (target - this.pitchRate) * (1 - Math.exp(-FLIP_ACCEL * dt));
-      }
-    }
-    if (Math.abs(rollIn) > 0.1) {
-      const target = rollIn * ROLL_MAX * tight;
-      if (!(Math.sign(target) === Math.sign(this.rollRate) && Math.abs(this.rollRate) > Math.abs(target))) {
-        this.rollRate += (target - this.rollRate) * (1 - Math.exp(-ROLL_ACCEL * dt));
+    if (Math.abs(spinIn) < 0.1) {
+      _fwd.set(0, 0, 1).applyQuaternion(this.q);
+      _fwd.addScaledVector(_up, -_fwd.dot(_up));
+      _tmp.copy(this.vel).addScaledVector(_up, -this.vel.dot(_up));
+      if (_tmp.lengthSq() > 4 && _fwd.lengthSq() > 0.04) {
+        _tmp.normalize();
+        _fwd.normalize();
+        if (_fwd.dot(_tmp) < 0) _tmp.negate(); // switch is fine if it is nearer
+        const e = Math.atan2(_tmp2.crossVectors(_fwd, _tmp).dot(_up), _fwd.dot(_tmp));
+        const wUp = _w.dot(_up);
+        // a thrown spin is only helped round, or caught once it is well under way
+        const helps = !this.commitSpin || e * wUp > 0 || Math.abs(this.yaw - this.takeoffYaw) > 2.1;
+        if (helps && Math.abs(e) < REFLEX_YAW_RANGE && Math.abs(wUp) < 2.6) {
+          const max = REFLEX_YAW_TORQUE * Math.min(1, (REFLEX_YAW_RANGE - Math.abs(e)) / 0.25) * hands;
+          const tq = clamp(this.inertia.y * (e * 3 - wUp) * 8, -max, max);
+          this.L.addScaledVector(_up, tq * dt);
+        }
       }
     }
 
-    // the landing attitude below: straight down the fall line of the snow underneath
+    // torque-free rotation for the rest (midpoint step)
+    bodyOmega(this.q, this.L, this.inertia, _wb);
+    _qm.copy(this.q);
+    integrateOrientation(_qm, _wb, dt * 0.5);
+    bodyOmega(_qm, this.L, this.inertia, _wb);
+    integrateOrientation(this.q, _wb, dt);
+    this.omega.copy(_wb).applyQuaternion(_qm);
+    // the root (ski bases) hangs off the centre of mass
+    this.pos.copy(COM).applyQuaternion(this.q).negate().add(_com);
+
+    // what the rider actually did, for trick naming. Spin: about the vertical while the body is
+    // upright, about its own long axis (twist) once it is off axis, as in a cork. Flip / roll:
+    // the swing of the long axis, measured against the take-off side and forward directions.
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    _fwd.set(0, 0, 1).applyQuaternion(this.q);
+    const twist = this.omega.dot(_up);
+    const fh = _fwd.x * _fwd.x + _fwd.z * _fwd.z;
+    if (_up.y > 0.5 && fh > 0.09) {
+      // heading of the skis, unwrapped
+      const h = Math.atan2(_fwd.x, _fwd.z);
+      this.spinAcc += this.headingValid ? wrapPi(h - this.lastHeading) : twist * dt;
+      this.lastHeading = h;
+      this.headingValid = true;
+      _tmp.crossVectors(this.omega, _fwd);
+      this.spinRate = (_fwd.z * _tmp.x - _fwd.x * _tmp.z) / fh;
+    } else {
+      this.spinAcc += twist * dt;
+      this.headingValid = false;
+      this.spinRate = twist;
+    }
+    _tmp.copy(this.omega).addScaledVector(_up, -twist);
+    this.flipAcc += _tmp.dot(this.toSide) * dt;
+    this.rollAcc += _tmp.dot(this.toFwd) * dt;
+    if (this.invArmed && _up.y < -0.25) {
+      this.inversions++;
+      this.invArmed = false;
+    } else if (_up.y > 0.1) this.invArmed = true;
+    if (_up.y > -0.17) this.maxTilt = Math.max(this.maxTilt, (Math.acos(clamp(_up.y, -1, 1)) * 180) / Math.PI);
+    this.yaw = this.takeoffYaw + this.spinAcc;
+    const sr = this.spinRate;
+    this.trackRates();
+    this.spinRate = sr;
+
     const hBelow = groundHeight(this.pos.x, this.pos.z);
     const above = this.pos.y - hBelow;
-    groundNormal(this.pos.x, this.pos.z, _n);
-    const near = clamp(1 - (above - 1) / 6, 0, 1);
-    const fx = Math.sin(this.yaw);
-    const fz = Math.cos(this.yaw);
-    const targetPitch = Math.atan2(_n.x * fx + _n.z * fz, _n.y);
-    const lx = Math.cos(this.yaw);
-    const lz = -Math.sin(this.yaw);
-    const targetRoll = -Math.asin(clamp(_n.x * lx + _n.z * lz, -1, 1));
-    const travelYaw = Math.atan2(this.vel.x, this.vel.z);
-    const yawBase = travelYaw + TWO_PI * Math.round((this.takeoffYaw - travelYaw) / TWO_PI);
-
-    // let go of a rotation and it finishes on the nearest straight orientation it can reach;
-    // a pre-wound rotation nobody has touched yet carries on with its natural momentum first
-    if (Math.abs(spinIn) > 0.1) {
-      this.airSpun = true;
-      this.settleSpin.reset();
-    } else if (Math.abs(this.yawRate) > 0.05 || Math.abs(residual(this.yaw - yawBase, Math.PI)) > 0.02) {
-      const coast = this.airSpun ? null : Math.abs(this.yawRate) / SPIN_DAMP;
-      this.yawRate = this.settleSpin.step(this.yaw - yawBase, this.yawRate, Math.PI, SPIN_BRAKE * st.spin, 3, coast, dt);
-    }
-    if (Math.abs(flipIn) > 0.1 || Math.abs(input.lean) > 0.1) {
-      if (Math.abs(flipIn) > 0.1) this.airFlipped = true;
-      this.settleFlip.reset();
-      if (Math.abs(flipIn) <= 0.1) this.pitchRate *= Math.exp(-FLIP_DAMP * dt);
-    } else if (Math.abs(this.pitchRate) > 0.05) {
-      const coast = this.airFlipped ? null : Math.abs(this.pitchRate) / FLIP_DAMP;
-      this.pitchRate = this.settleFlip.step(this.pitch - targetPitch, this.pitchRate, TWO_PI, FLIP_BRAKE * st.flip, 2.5, coast, dt);
-    }
-    if (Math.abs(rollIn) > 0.1) {
-      this.airRolled = true;
-      this.settleRoll.reset();
-    } else if (Math.abs(this.rollRate) > 0.05) {
-      const coast = this.airRolled ? null : Math.abs(this.rollRate) / ROLL_DAMP;
-      this.rollRate = this.settleRoll.step(this.roll - targetRoll, this.rollRate, TWO_PI, ROLL_BRAKE, 2.5, coast, dt);
-    }
-    this.yaw += this.yawRate * dt;
-    this.pitch += this.pitchRate * dt + input.lean * 1.7 * dt;
-    this.roll += this.rollRate * dt;
-
-    // landing assist: ease the last few degrees toward the ground below when nothing is being held
-    const kAssist = 0.8 + 3.2 * near;
-    if (Math.abs(flipIn) < 0.1 && Math.abs(input.lean) < 0.1 && Math.abs(this.pitchRate) < 2.2) {
-      const r = residual(this.pitch - targetPitch, TWO_PI);
-      if (Math.abs(r) < 0.95) this.pitch -= r * (1 - Math.exp(-kAssist * dt));
-    }
-    if (Math.abs(rollIn) < 0.1 && Math.abs(this.rollRate) < 2.2) {
-      const r = residual(this.roll - targetRoll, TWO_PI);
-      if (Math.abs(r) < 0.85) this.roll -= r * (1 - Math.exp(-kAssist * dt));
-    }
-    if (Math.abs(spinIn) < 0.1 && Math.abs(this.yawRate) < 2.5) {
-      const r = residual(this.yaw - yawBase, Math.PI);
-      if (Math.abs(r) < 0.5) this.yaw -= r * (1 - Math.exp(-(1.5 + 2 * near) * dt));
-    }
-
-    _e.set(this.pitch, this.yaw, this.roll, 'YXZ');
-    this.q.setFromEuler(_e);
-    this.normal.lerp(_n, 1 - Math.exp(-4 * dt)).normalize();
-
     this.maxHeight = Math.max(this.maxHeight, above);
     this.compression *= Math.exp(-6 * dt);
     this.lean *= Math.exp(-4 * dt);
@@ -804,7 +916,26 @@ export class Skier {
     if (above <= 0) {
       this.pos.y = hBelow;
       this.land();
+      return;
     }
+    // anything but the skis reaching the snow first is a crash
+    const hit = bodyTouchingSnow(this.pos, this.q, this.airCrouch());
+    if (hit) {
+      this.crash(hit.name === 'head' ? 'Head-first into the snow' : hit.name === 'knee' ? 'Knees into the snow' : 'Body slam');
+      return;
+    }
+    // a ski tip or tail digging in with the body far off the slope throws the rider
+    const end = skiEndInSnow(this.pos, this.q);
+    if (end !== 0) {
+      _up.set(0, 1, 0).applyQuaternion(this.q);
+      groundNormal(this.pos.x, this.pos.z, _n);
+      if (_up.dot(_n) < Math.cos((55 * Math.PI) / 180)) this.crash(end > 0 ? 'Caught the tips' : 'Landed on the tails');
+    }
+  }
+
+  /** How crouched the body is in the air (for its collision shape). */
+  airCrouch(): number {
+    return 0.22 + 0.5 * this.shapeTuck;
   }
 
   private land() {
@@ -827,6 +958,7 @@ export class Skier {
     const small = this.airTime < 0.4;
     const tol = this.stats.landing;
     const lateGrab = this.grabBlend > 0.6 && this.airTime > 0.3;
+    this.yaw = this.takeoffYaw + this.spinTotal();
     let crashReason = '';
     if (upErr > (small ? 80 : 62) * tol) crashReason = upErr > 120 ? 'Landed upside down' : 'Over-rotated';
     else if (yawErr > (small ? 75 : 62) * tol && vtLen > 4) crashReason = 'Landed sideways';
@@ -854,6 +986,10 @@ export class Skier {
     this.acSmooth = 0;
     this.compression = clamp(0.25 + impact / 11, 0.25, 1);
     this.yawRate = this.pitchRate = this.rollRate = 0;
+    this.L.set(0, 0, 0);
+    this.omega.set(0, 0, 0);
+    this.shapeTuck = this.shapeOpen = 0;
+    this.leftRail = null;
     this.grab = null;
     this.grabBlend = 0;
     this.normal.copy(n);
@@ -871,28 +1007,52 @@ export class Skier {
 
   // ------------------------------------------------------------------
   private tryRailCapture(fromAir: boolean): boolean {
-    railsNear(this.pos.x, this.pos.z, 1, _railList);
+    railsNear(this.pos.x, this.pos.z, 1.2, _railList);
     if (_railList.length === 0) return false;
+    // skis' heading on the snow plane
+    let fx: number, fz: number;
+    if (fromAir) {
+      _fwd.set(0, 0, 1).applyQuaternion(this.q);
+      const l = Math.hypot(_fwd.x, _fwd.z) || 1;
+      fx = _fwd.x / l;
+      fz = _fwd.z / l;
+    } else {
+      fx = Math.sin(this.heading);
+      fz = Math.cos(this.heading);
+    }
     for (const r of _railList) {
+      if (fromAir && r === this.leftRail && this.airTime < 0.6) continue;
       const hit = closestOnRail(r, this.pos.x, this.pos.z, _hit);
-      const tol = r.kind === 'box' ? r.width * 0.5 + 0.22 : 0.4;
-      if (hit.dist > tol) continue;
       if (hit.along < 0.02 || hit.along > r.length - 0.4) continue;
+      // the rail has to pass under the skis: their footprint is long, so a rail crossed at an
+      // angle can be caught well off the boots, one met along the skis only right under them
+      const hl = Math.hypot(hit.dirX, hit.dirZ) || 1;
+      const sinT = Math.abs(fx * (hit.dirZ / hl) - fz * (hit.dirX / hl));
+      const reach = (r.kind === 'box' ? r.width * 0.5 : 0.03) + 0.17 + 0.8 * sinT;
+      if (hit.dist > reach) continue;
       const dy = this.pos.y - hit.y;
       const along = this.vel.x * hit.dirX + this.vel.y * hit.dirY + this.vel.z * hit.dirZ;
-      if (Math.abs(along) < 1.5) continue;
       let ok = false;
       if (fromAir) {
         const prevDy = this.prevPos.y - hit.y;
-        ok = dy <= 0.35 && dy >= -0.3 && prevDy >= -0.12 && this.vel.y < 1.5;
+        if (prevDy >= -0.05 && dy <= 0.3 && this.vel.y < 1.5) ok = dy >= -0.3;
+        else if (prevDy < -0.1 && dy < 0 && dy > -1.3 && hit.dist < reach * 0.85 && this.speed > 2) {
+          // came at it from below the top: the legs hit the side
+          this.crash(r.kind === 'box' ? 'Clipped the box' : 'Clipped the rail');
+          return true;
+        }
       } else {
         ok = dy >= -0.25 && dy <= 0.18;
-        if (!ok && dy < -0.3 && dy > -1.4 && hit.dist < tol * 0.85 && this.vel.length() > 2) {
+        if (!ok && dy < -0.3 && dy > -1.4 && hit.dist < reach * 0.85 && this.vel.length() > 2) {
           this.crash(r.kind === 'box' ? 'Clipped the box' : 'Clipped the rail');
           return true;
         }
       }
-      if (!ok) continue;
+      if (!ok || Math.abs(along) < 1.2) continue;
+      if (fromAir && -this.vel.y > CRASH_IMPACT) {
+        this.crash(r.kind === 'box' ? 'Slammed the box' : 'Slammed the rail');
+        return true;
+      }
       this.startRail(r, hit, along, fromAir);
       return true;
     }
@@ -902,29 +1062,64 @@ export class Skier {
   private startRail(r: RailFeature, hit: RailHit, along: number, fromAir: boolean) {
     if (this.butterActive) this.endButter();
     const railYaw = Math.atan2(hit.dirX, hit.dirZ);
-    const bodyYaw = fromAir ? this.yaw : this.heading;
+    let bodyYaw = this.heading;
+    if (fromAir) {
+      _fwd.set(0, 0, 1).applyQuaternion(this.q);
+      bodyYaw = Math.atan2(_fwd.x, _fwd.z);
+    }
+    // the skis stay at whatever angle they met the rail
     const rel = wrapPi(bodyYaw - railYaw);
-    // snap to the nearest 90 degrees
-    const snapped = Math.round(rel / (Math.PI / 2)) * (Math.PI / 2);
-    const sideways = Math.abs(Math.abs(snapped) - Math.PI / 2) < 0.01;
-    const spinOn = fromAir ? ((this.yaw - this.takeoffYaw + (snapped - rel)) * 180) / Math.PI : 0;
+    const sideways = Math.abs(Math.abs(rel) - Math.PI / 2) < Math.PI / 4;
+    const spinOn = fromAir ? (this.spinTotal() * 180) / Math.PI : 0;
+    // where the feet are across the rail, and how the body was moving and leaning: that is the
+    // balance the rider starts the slide with
+    const p = railPointAt(r, hit.along, _hit2) as RailHit & { x: number; z: number };
+    const hl = Math.hypot(hit.dirX, hit.dirZ) || 1;
+    const sx = hit.dirZ / hl; // rail's left (+) side, horizontal
+    const sz = -hit.dirX / hl;
+    const offset = (this.pos.x - p.x) * sx + (this.pos.z - p.z) * sz;
+    const latVel = this.vel.x * sx + this.vel.z * sz;
+    _up.set(0, 1, 0).applyQuaternion(this.q);
+    const bodyLean = fromAir ? Math.asin(clamp(_up.x * sx + _up.z * sz, -1, 1)) : 0;
+    const h = 0.9;
+    let lean = bodyLean;
+    let leanVel = (latVel / h) * 0.55; // the feet stop on the rail, the body carries on
+    if (r.kind === 'box') {
+      this.railOffset = clamp(offset, -(r.width * 0.5 - 0.12), r.width * 0.5 - 0.12);
+    } else {
+      this.railOffset = 0;
+      lean += (offset / h) * 0.9; // feet off to one side: the body is already leaning the other way
+    }
+    if (fromAir) {
+      // a flip or roll still going when the skis hit the rail tips the body off it
+      _tmp.set(hit.dirX, 0, hit.dirZ).normalize();
+      leanVel -= this.omega.dot(_tmp) * 0.5;
+    }
     this.mode = 'rail';
     this.rail = r;
     this.railAlong = hit.along;
     this.railStartAlong = hit.along;
     this.railSpeed = along;
     this.railTime = 0;
-    this.railBalance = 0;
-    this.railBalanceVel = (this.railSeed++ % 2 === 0 ? 1 : -1) * 0.15;
-    this.railMaxBalance = 0;
-    this.railYawOffset = snapped;
+    this.railLean = clamp(lean, -RAIL_FALL_ANGLE * 0.95, RAIL_FALL_ANGLE * 0.95);
+    this.railLeanVel = leanVel;
+    this.railBalance = this.railLean / RAIL_FALL_ANGLE;
+    this.railBalanceVel = this.railLeanVel / RAIL_FALL_ANGLE;
+    this.railMaxBalance = Math.abs(this.railBalance);
+    this.railYawOffset = rel;
     this.railSwitchUps = 0;
+    this.railSwitchLeft = 0;
+    this.railSwitchCooldown = 0;
+    this.railSeed++;
     this.grab = null;
     this.grabBlend = 0;
     this.charging = false;
     this.charge = 0;
     this.yawRate = this.pitchRate = this.rollRate = 0;
-    const travelRel = Math.abs(wrapPi(snapped + (along < 0 ? Math.PI : 0)));
+    this.L.set(0, 0, 0);
+    this.omega.set(0, 0, 0);
+    this.shapeTuck = this.shapeOpen = 0;
+    const travelRel = Math.abs(wrapPi(rel + (along < 0 ? Math.PI : 0)));
     this.switchStance = travelRel > Math.PI / 2 + 0.01;
     this.observer.onRailStart?.(this, {
       rail: r,
@@ -964,40 +1159,66 @@ export class Skier {
       this.flipInput(input);
     }
 
-    // balance: an inverted pendulum the rider must keep centred
-    const stability = this.stats.rail * (r.kind === 'box' ? 1.6 : 1);
-    const ph = this.railSeed * 1.7;
-    const drift = (Math.sin(this.railTime * 2.1 + ph) * 1.0 + Math.sin(this.railTime * 4.7 + ph * 2.3) * 0.55 + 0.35 * Math.sign(Math.sin(ph))) / stability;
-    const control = this.charging ? 0 : input.steer;
-    this.railBalanceVel += (this.railBalance * 4.2 + drift * 2.1 - control * 5.5) * dt;
-    this.railBalanceVel *= Math.exp(-1.6 * dt);
-    this.railBalance += this.railBalanceVel * dt;
-    this.railMaxBalance = Math.max(this.railMaxBalance, Math.abs(this.railBalance));
-    // switch-ups: tap the opposite roll to swap stance on the rail
-    if (Math.abs(input.roll) > 0.6 && this.railTime > 0.35 && this.railSwitchCooldown <= 0) {
-      this.railYawOffset += Math.sign(input.roll) * Math.PI;
-      this.railSwitchUps++;
-      this.railSwitchCooldown = 0.5;
+    // balance: an inverted pendulum about the rail. Within the footing (a box is wide, a rail
+    // is not) the stance holds the body; past it gravity tips it over, and the stance only
+    // takes part of that. A / D shift the body back over the feet.
+    const st = this.stats;
+    const h = 0.9 - 0.18 * this.charge;
+    const footing = r.kind === 'box' ? Math.max(0.02, r.width * 0.5 - Math.abs(this.railOffset) - 0.08) : 0.02;
+    const x = h * Math.sin(this.railLean);
+    const over = Math.sign(x) * Math.max(0, Math.abs(x) - footing);
+    const stiff = Math.min(0.86, RAIL_STIFFNESS * st.rail);
+    let acc = (GRAVITY / h) * (over / h) * (1 - stiff) - (Math.abs(x) <= footing ? 6 * this.railLean : 0);
+    // the slide is never perfectly smooth: small bumps, more of them the faster you go
+    acc += wobble(this.railTime * 2.6, this.railSeed) * (0.2 + Math.abs(this.railSpeed) * 0.024) * (r.kind === 'box' ? 0.6 : 1);
+    const control = this.charging ? 0.45 : 1;
+    acc -= input.steer * RAIL_CONTROL * control;
+    // switch-ups: Q / E (roll) turns the skis 180 on the rail, which unsettles the balance
+    if (this.railSwitchLeft === 0 && Math.abs(input.roll) > 0.6 && this.railTime > 0.3 && this.railSwitchCooldown <= 0) {
+      this.railSwitchLeft = Math.sign(input.roll) * Math.PI;
+    }
+    if (this.railSwitchLeft !== 0) {
+      const stepA = Math.sign(this.railSwitchLeft) * Math.min(Math.abs(this.railSwitchLeft), (Math.PI / RAIL_SWITCH_TIME) * dt);
+      this.railYawOffset += stepA;
+      this.railSwitchLeft -= stepA;
+      acc += Math.sign(stepA) * wobble(this.railTime * 5, this.railSeed + 7) * 3.2;
+      if (Math.abs(this.railSwitchLeft) < 1e-6) {
+        this.railSwitchLeft = 0;
+        this.railSwitchUps++;
+        this.railSwitchCooldown = 0.25;
+      }
     }
     this.railSwitchCooldown -= dt;
+    this.railLeanVel += acc * dt;
+    this.railLeanVel *= Math.exp(-1.1 * dt);
+    this.railLean += this.railLeanVel * dt;
+    this.railBalance = this.railLean / RAIL_FALL_ANGLE;
+    this.railBalanceVel = this.railLeanVel / RAIL_FALL_ANGLE;
+    this.railMaxBalance = Math.max(this.railMaxBalance, Math.abs(this.railBalance));
 
     const q = railPointAt(r, this.railAlong, _hit) as RailHit & { x: number; z: number };
-    this.pos.set(q.x, q.y, q.z);
+    const hl = Math.hypot(q.dirX, q.dirZ) || 1;
+    const sx = q.dirZ / hl;
+    const sz = -q.dirX / hl;
+    this.pos.set(q.x + sx * this.railOffset, q.y, q.z + sz * this.railOffset);
     this.vel.set(q.dirX, q.dirY, q.dirZ).multiplyScalar(this.railSpeed);
-    // body orientation: rail yaw + offset, leaning with balance
+    // body orientation: rail yaw + offset, tipped by the lean about the rail
     const railYaw = Math.atan2(q.dirX, q.dirZ);
     const railPitch = -Math.asin(clamp(q.dirY, -1, 1));
     const bodyYaw = railYaw + this.railYawOffset;
     const relPitch = Math.cos(this.railYawOffset) * railPitch;
     const relRoll = -Math.sin(this.railYawOffset) * railPitch;
-    _e.set(relPitch, bodyYaw, relRoll + this.railBalance * 0.5, 'YXZ');
+    _e.set(relPitch, bodyYaw, relRoll, 'YXZ');
     this.q.setFromEuler(_e);
+    _tmp.set(q.dirX, q.dirY, q.dirZ);
+    _q.setFromAxisAngle(_tmp, -this.railLean);
+    this.q.premultiply(_q);
     this.heading = bodyYaw;
     this.yaw = bodyYaw;
     this.normal.set(0, 1, 0);
 
     const endOfRail = this.railAlong >= r.length - 0.01 || this.railAlong <= 0.01;
-    const fell = Math.abs(this.railBalance) > 1;
+    const fell = Math.abs(this.railLean) > RAIL_FALL_ANGLE;
     const popped = this.charging && !input.jump;
     const stopped = Math.abs(this.railSpeed) < 0.4 && this.railTime > 0.3;
     if (endOfRail || fell || popped || stopped) {
@@ -1008,28 +1229,37 @@ export class Skier {
         maxBalance: this.railMaxBalance,
         fell,
         popped,
-        sideways: Math.abs(Math.abs(wrapPi(this.railYawOffset)) - Math.PI / 2) < 0.1,
+        sideways: Math.abs(Math.abs(wrapPi(this.railYawOffset)) - Math.PI / 2) < Math.PI / 4,
         switchUps: this.railSwitchUps,
       };
-      if (fell) {
-        // slip off the side
-        const side = Math.sign(this.railBalance);
-        _tmp.set(-q.dirZ, 0, q.dirX).normalize().multiplyScalar(side * 1.8);
-        this.vel.add(_tmp);
-        this.vel.y += 0.6;
-      } else if (!popped) {
-        this.vel.y += 0.7;
+      const side = Math.sign(this.railLean) || 1;
+      if (fell || stopped) {
+        // slip off the side the body is falling to, still turning that way
+        this.vel.x += sx * side * (0.9 + Math.abs(this.railLeanVel) * h * 0.6);
+        this.vel.z += sz * side * (0.9 + Math.abs(this.railLeanVel) * h * 0.6);
       }
       this.observer.onRailEnd?.(this, info);
-      this.pos.y += 0.05;
+      this.leftRail = r;
       this.rail = null;
+      this.pos.y += 0.02;
+      const wound = Math.abs(this.windSpin) > 0.2;
       this.enterAir(popped, false, null);
-      if (popped) {
-        this.applyPopImpulse(_tmp.set(0, 1, 0), 0.85, false);
+      // the lean rate carries into the air as a roll about the rail
+      _w.set(q.dirX, q.dirY, q.dirZ).multiplyScalar(-this.railLeanVel);
+      // without a wound-up spin the rider turns the skis back to straight as they leave
+      if (!wound) {
+        const travelYaw = Math.atan2(this.vel.x, this.vel.z);
+        const e = residual(wrapPi(this.yaw - travelYaw), Math.PI);
+        _w.y -= e / 0.45;
       }
+      bodyOmega(this.q, this.L, this.inertia, _wb);
+      _wb.applyQuaternion(this.q).add(_w);
+      momentumFor(this.q, _wb, this.inertia, this.L);
+      this.omega.copy(_wb);
+      this.trackRates();
+      if (popped) this.applyPopImpulse(_tmp.set(0, 1, 0), 0.85, false);
     }
   }
-  private railSwitchCooldown = 0;
 
   // ------------------------------------------------------------------
   private checkObstacles(): boolean {
@@ -1043,6 +1273,7 @@ export class Skier {
 
   crash(reason: string) {
     if (this.mode === 'crashed') return;
+    const was = this.mode;
     if (this.butterActive) this.butterActive = false;
     if (this.mode === 'rail') this.rail = null;
     this.mode = 'crashed';
@@ -1051,32 +1282,36 @@ export class Skier {
     this.charging = false;
     this.grab = null;
     this.grabBlend = 0;
-    const sp = this.vel.length();
-    this.crashSpin.set((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 8).multiplyScalar(0.4 + Math.min(1, sp / 15));
+    // from here the rider is a limp rigid body: whatever it was turning with in the air it keeps,
+    // on the snow the skis catch and pitch the body forward over them
+    if (was !== 'air') {
+      const sp = this.vel.length();
+      _side.set(1, 0, 0).applyQuaternion(this.q);
+      _fwd.set(0, 0, 1).applyQuaternion(this.q);
+      _w.copy(_side).multiplyScalar(clamp(sp * 0.22, 0.5, 4.5) * (reason === 'Hit a tree' ? -1 : 1));
+      _w.addScaledVector(_fwd, -this.lean * 1.5 + (was === 'rail' ? -this.railLeanVel : 0));
+      _w.y += this.headingRate * 0.5;
+      inertiaFor(0.3, 0.5, this.inertia);
+      momentumFor(this.q, _w, this.inertia, this.L);
+    } else {
+      // the body goes limp and spreads out: same angular momentum, slower turning
+      inertiaFor(0.3, 0.5, this.inertia);
+    }
+    this.shapeTuck = this.shapeOpen = 0;
     if (reason === 'Hit a tree') this.vel.multiplyScalar(-0.15);
     this.observer.onCrash?.(this, reason);
   }
 
   private stepCrashed(dt: number) {
     this.crashTime += dt;
-    const h = groundHeight(this.pos.x, this.pos.z);
-    this.vel.y -= GRAVITY * dt;
-    this.pos.addScaledVector(this.vel, dt);
-    if (this.pos.y <= h) {
-      this.pos.y = h;
-      groundNormal(this.pos.x, this.pos.z, _n);
-      const vn = this.vel.dot(_n);
-      if (vn < 0) this.vel.addScaledVector(_n, -vn * 1.35);
-      // tumbling friction
-      const sp = this.vel.length();
-      const dec = 7.5 * dt;
-      this.vel.multiplyScalar(sp > dec ? (sp - dec) / sp : 0);
-    }
-    // tumble rotation
-    _q.setFromEuler(_e.set(this.crashSpin.x * dt, this.crashSpin.y * dt, this.crashSpin.z * dt, 'YXZ'));
-    this.q.multiply(_q);
-    this.crashSpin.multiplyScalar(Math.exp(-1.6 * dt));
-    if (this.crashTime > 2.1) {
+    // tumble: centre of mass + angular momentum, with the head, body, knees, hands and skis as
+    // spheres that the snow pushes back on and drags at, so nothing goes through the ground
+    _com.copy(COM).applyQuaternion(this.q).add(this.pos);
+    stepTumble(_com, this.vel, this.q, this.L, this.inertia, dt, CRASH_CROUCH);
+    this.pos.copy(COM).applyQuaternion(this.q).negate().add(_com);
+    bodyOmega(this.q, this.L, this.inertia, _wb);
+    this.omega.copy(_wb).applyQuaternion(this.q);
+    if (this.crashTime > 2.4) {
       const rp = respawnPoint(this.pos.z);
       this.reset(rp, 5);
       this.observer.onRespawn?.(this);

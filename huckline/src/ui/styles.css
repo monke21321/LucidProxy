@@ -204,7 +204,7 @@ input.text:focus { border-color: var(--cyan); }
 .progress .other { position: absolute; left: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); border: 2px solid rgba(0,0,0,0.5); }
 .zone-label { position: absolute; top: 96px; left: 50%; transform: translateX(-50%); font-family: var(--display); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 22px; letter-spacing: 0.04em; text-shadow: 0 2px 12px rgba(0,0,0,0.5); animation: slideUp 0.5s both; }
 .countdown { position: absolute; top: 36%; left: 50%; transform: translate(-50%, -50%); font-family: var(--display); font-weight: 900; font-style: italic; font-size: 140px; text-shadow: 0 6px 30px rgba(0,0,0,0.5); animation: pop 0.4s both; }
-.hint-box { position: absolute; right: 52px; bottom: 26px; padding: 12px 14px; font-size: 12px; line-height: 1.75; max-width: 310px; pointer-events: auto; }
+.hint-box { position: absolute; right: 52px; bottom: 26px; padding: 12px 14px; font-size: 12px; line-height: 1.75; max-width: 390px; pointer-events: auto; }
 .hint-box b { color: #fff; }
 .fps { position: absolute; top: 8px; right: 12px; font-size: 12px; font-weight: 700; opacity: 0.7; }
 .session-board { position: absolute; top: 120px; right: 46px; width: 210px; padding: 10px 12px; font-size: 13px; }

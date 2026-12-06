@@ -239,11 +239,15 @@ export function Hud({ game, settings, duel, myName }: { game: Game; settings: Se
           <br />
           Hold <b>Space</b> to crouch, release to pop
           <br />
-          Air: <b>A/D</b> spin · <b>W/S</b> flip · <b>←/→</b> roll (corks)
+          While crouched, wind up: <b>A/D</b> spin · <b>W/S</b> flip · <b>←/→</b> cork
+          <br />
+          Air: same keys nudge it · grab or hold into it to spin faster, against it to slow
           <br />
           Grabs: <b>Shift</b> tail · <b>Q</b> japan · <b>E</b> mute
           <br />
-          Ground: <b>↑/↓</b> butter · <b>R</b> restart · <b>Esc</b> pause
+          Rails: <b>A/D</b> balance · <b>←/→</b> switch-up · Ground: <b>↑/↓</b> butter
+          <br />
+          <b>R</b> restart · <b>Esc</b> pause
         </div>
       )}
 
