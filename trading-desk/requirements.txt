@@ -1,0 +1,6 @@
+pandas>=2.0
+numpy>=1.24
+quantstats>=0.0.62   # tear sheets (optional, research.py --tearsheet)
+pytest>=7            # tests
+# Not needed until a live phase is approved:
+# hyperliquid-python-sdk
