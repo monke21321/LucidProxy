@@ -1,7 +1,7 @@
-"""The Head Trader (Claude). Collects every report and makes the final simulated buy/reject call.
+"""Claude, the central coordinator (internal key "head_trader"). Collects every report and makes the final simulated buy/reject call.
 
 The code enforces, regardless of what the model says:
-- a Judge veto always means reject;
+- a Strategist veto or a Risk Manager block always means reject;
 - portfolio limits (open positions, exposure, daily loss) always apply;
 - size can only be reduced from the strategy size, never increased.
 """
@@ -19,8 +19,8 @@ class HeadTraderDecision(BaseModel):
 
 
 SYSTEM = SHARED_RULES + (
-    " You are the Head Trader and CEO of the desk. You coordinate the Trend, Research and Risk analysts and the "
-    "Judge, and you make the final call on whether a SIMULATED trade happens. Weigh their findings, the Judge's "
+    " You are Claude, the central coordinator of the desk. You coordinate Scout, Analyst, Sentinel, Strategist and "
+    "Risk Manager, and you make the final call on whether a SIMULATED trade happens. Weigh their findings, the Strategist's "
     "review, the desk's own historical performance and lessons, and current market conditions. You are not "
     "optimising win rate; you care about overall profitability, drawdowns and consistency. Rejecting is always "
     "acceptable. Explain your decision in plain language."
@@ -32,11 +32,11 @@ async def run(f: dict, trend: dict, research: dict, risk: dict, judge: dict, mem
     from .llm import get_llm
     if judge["veto"]:
         return {"decision": "reject", "size_fraction": 0.0, "confidence": 90, "mode": "rule",
-                "explanation": "No simulated trade authorized. The Judge vetoed this opportunity: "
+                "explanation": "No simulated trade authorized. The Strategist vetoed this opportunity: "
                                + "; ".join(judge["vetoes"][:3]) + ".", "lessons_applied": []}
     if portfolio_block:
         return {"decision": "reject", "size_fraction": 0.0, "confidence": 90, "mode": "rule",
-                "explanation": f"No simulated trade authorized: {portfolio_block}.", "lessons_applied": []}
+                "explanation": f"No simulated trade authorized. Risk Manager: {portfolio_block}.", "lessons_applied": []}
     payload = {"features": compact_features(f),
                "trend_report": {k: trend.get(k) for k in ("score", "organic_score", "summary", "key_findings", "stance")},
                "research_report": {k: research.get(k) for k in ("headline", "token_history", "creator_history",
@@ -59,7 +59,7 @@ async def run(f: dict, trend: dict, research: dict, risk: dict, judge: dict, mem
     frac = round(max(0.25, conv) * regime_mult, 2)
     return {"decision": "buy", "size_fraction": frac, "confidence": int(40 + conv * 40), "mode": "quant",
             "llm_unavailable": why,
-            "explanation": (f"Simulated buy at {frac:.0%} of standard size. The Judge approved (risk {risk['score']:.0f}, "
+            "explanation": (f"Simulated buy at {frac:.0%} of standard size. The Strategist approved (risk {risk['score']:.0f}, "
                             f"popularity {trend['score']:.0f}, reward/risk {judge['economics']['reward_risk']}). "
                             f"Market regime is {regime.get('label')}. Decision made by the quantitative model because "
                             f"Claude is unavailable ({why})."),

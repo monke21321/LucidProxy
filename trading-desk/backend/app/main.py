@@ -8,6 +8,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select, update
 
 from . import audit, db
+from . import settings_store
 from .agents import execution, optimizer
 from .agents.base import AGENTS, agent_dict, ensure_agents, message_dict, say, set_all
 from .agents.llm import get_llm
@@ -94,6 +95,11 @@ async def performance_block(s) -> dict:
     return json_safe(m)
 
 
+def p_total(snap: dict) -> dict:
+    v = snap["equity"] - snap["starting_cash"]
+    return {"usd": v, "pct": v / snap["starting_cash"] * 100 if snap["starting_cash"] else None}
+
+
 @app.get("/api/dashboard")
 async def dashboard():
     async with db.session() as s:
@@ -125,7 +131,8 @@ async def dashboard():
         "portfolio_risk": {"label": risk_label, "weighted_risk_score": w_risk, "exposure_usd": exposure,
                            "exposure_pct": exposure / snap["equity"] * 100 if snap["equity"] else 0},
         "best_strategy": best, "active_strategy": {"id": st.id, "name": st.name},
-        "market_regime": desk.regime, "claude": get_llm().status(),
+        "market_regime": desk.regime, "claude": get_llm().status(), "phase": desk.current_phase(),
+        "total_pnl": p_total(snap),
         "sources": [x.status.as_dict() for x in sources.ALL_SOURCES],
         "counts": {"evaluations": total_evals, "tokens_tracked": tracked},
         "last_discovery": desk.last_discovery,
@@ -236,15 +243,140 @@ async def token_detail(address: str):
 
 
 @app.get("/api/candles/{pool}")
-async def candles(pool: str, minutes: int = 180):
+async def candles(pool: str, tf: str = "1m", limit: int = 300):
+    if tf not in sources.TIMEFRAMES:
+        raise HTTPException(400, f"timeframe must be one of {list(sources.TIMEFRAMES)}")
+    limit = max(10, min(limit, 1000))
     try:
-        rows = await sources.gt_ohlcv_minutes(pool, limit=min(minutes, 1000))
-        await optimizer.store_candles(pool, rows)
-        return {"source": "geckoterminal", "live": True, "candles": rows}
+        rows = await sources.gt_ohlcv(pool, tf, limit)
+        if tf == "1m":
+            await optimizer.store_candles(pool, rows)
+        age = (datetime.now(timezone.utc).timestamp() - rows[-1][0]) if rows else None
+        return {"source": "geckoterminal", "live": True, "tf": tf, "last_candle_age_seconds": age, "candles": rows}
     except SourceUnavailable as e:
+        if tf != "1m":
+            return {"source": "none", "live": False, "tf": tf, "error": str(e), "candles": []}
         now = int(datetime.now(timezone.utc).timestamp())
-        rows = await optimizer.load_candles(pool, now - minutes * 60, now)
-        return {"source": "stored", "live": False, "error": str(e), "candles": rows}
+        rows = await optimizer.load_candles(pool, now - limit * 60, now)
+        return {"source": "stored", "live": False, "tf": tf, "error": str(e), "candles": rows}
+
+
+# ---------------- status / watchlist / trending / manual orders / settings ----------------
+@app.get("/api/status")
+async def status():
+    async with db.session() as s:
+        agents_ = (await s.execute(select(db.AgentState))).scalars().all()
+    working = [a.name for a in agents_ if a.status == "working"]
+    return {"mode": controls.mode, "phase": desk.current_phase(), "working_agents": working,
+            "active_agents": len(agents_) if controls.mode == RUNNING else 0, "total_agents": len(agents_),
+            "market_regime": desk.regime, "claude": get_llm().enabled}
+
+
+def data_age(t: db.Token) -> float | None:
+    if not t.last_updated:
+        return None
+    lu = t.last_updated if t.last_updated.tzinfo else t.last_updated.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - lu).total_seconds()
+
+
+@app.get("/api/trending")
+async def trending(limit: int = 15):
+    since = db.utcnow() - timedelta(minutes=20)
+    async with db.session() as s:
+        rows = (await s.execute(select(db.Token).where(db.Token.last_updated >= since, db.Token.volume_h1.is_not(None))
+                                .order_by(db.Token.volume_h1.desc()).limit(min(limit, 50)))).scalars().all()
+        starred = {w for (w,) in (await s.execute(select(db.WatchlistItem.token_address))).all()}
+    return [{**token_dict(t), "data_age_seconds": data_age(t), "watched": t.address in starred} for t in rows]
+
+
+@app.get("/api/watchlist")
+async def watchlist():
+    async with db.session() as s:
+        rows = (await s.execute(select(db.Token, db.WatchlistItem).join(
+            db.WatchlistItem, db.WatchlistItem.token_address == db.Token.address)
+            .order_by(db.WatchlistItem.added_at.desc()))).all()
+    return [{**token_dict(t), "data_age_seconds": data_age(t), "added_at": iso(w.added_at), "watched": True} for t, w in rows]
+
+
+class WatchReq(BaseModel):
+    address: str
+
+
+@app.post("/api/watchlist")
+async def watch_add(req: WatchReq):
+    addr = req.address.strip()
+    if not (32 <= len(addr) <= 44) or not addr.isalnum():
+        raise HTTPException(400, "That does not look like a Solana token address")
+    async with db.session() as s:
+        tok = await s.get(db.Token, addr)
+    if tok is None:
+        try:
+            pair = (await sources.ds_tokens([addr])).get(addr)
+        except SourceUnavailable as e:
+            raise HTTPException(503, f"Could not look the token up: {e}")
+        if not pair:
+            raise HTTPException(404, "Token not found on DexScreener")
+        async with db.session() as s:
+            now = db.utcnow()
+            s.add(db.Token(address=addr, symbol=pair.get("symbol"), name=pair.get("name"), pool_address=pair.get("pool_address"),
+                           dex=pair.get("dex"), platform=sources.platform_for_dex(pair.get("dex")), discovered_via="watchlist",
+                           price_usd=pair.get("price_usd"), market_cap_usd=pair.get("market_cap_usd"),
+                           liquidity_usd=pair.get("liquidity_usd"), volume_h1=(pair.get("volume") or {}).get("h1"),
+                           volume_h24=(pair.get("volume") or {}).get("h24"), first_seen=now, last_updated=now,
+                           status="discovered", evaluations_count=0))
+            await s.commit()
+    async with db.session() as s:
+        if await s.get(db.WatchlistItem, addr) is None:
+            s.add(db.WatchlistItem(token_address=addr))
+            await s.commit()
+    await audit.record("operator", "watchlist.add", {"token": addr})
+    return {"ok": True}
+
+
+@app.delete("/api/watchlist/{address}")
+async def watch_remove(address: str):
+    async with db.session() as s:
+        w = await s.get(db.WatchlistItem, address)
+        if w:
+            await s.delete(w)
+            await s.commit()
+    await audit.record("operator", "watchlist.remove", {"token": address})
+    return {"ok": True}
+
+
+class OrderReq(BaseModel):
+    token_address: str
+    usd: float
+
+
+@app.post("/api/orders")
+async def place_order(req: OrderReq, actor: str = Depends(require_operator)):
+    """Manual PAPER buy. Selling is done by closing the position."""
+    if not 1 <= req.usd <= 1_000_000:
+        raise HTTPException(400, "Order size must be between $1 and $1,000,000 of virtual funds")
+    st = await active_strategy()
+    res = await execution.manual_buy(req.token_address, req.usd, params_of(st), actor)
+    if not res["ok"]:
+        raise HTTPException(409, res.get("error") or res.get("note") or "order not filled")
+    return res
+
+
+@app.get("/api/settings/{key}")
+async def get_setting(key: str):
+    if key not in settings_store.DEFAULTS:
+        raise HTTPException(404)
+    return {"key": key, "value": await settings_store.get(key), "defaults": settings_store.DEFAULTS[key],
+            "bounds": settings_store.BOUNDS if key == "risk_limits" else {}}
+
+
+@app.put("/api/settings/{key}")
+async def put_setting(key: str, body: dict, actor: str = Depends(require_operator)):
+    if key not in settings_store.DEFAULTS:
+        raise HTTPException(404)
+    try:
+        return {"key": key, "value": await settings_store.put(key, body, actor)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 @app.get("/api/evaluations")
@@ -286,13 +418,32 @@ def position_dict(p: db.Position, e: db.Evaluation | None, trades: list[db.Trade
                         "qty": t.qty, "notional_usd": t.notional_usd, "fee_usd": t.fee_usd, "slippage_usd": t.slippage_usd,
                         "slippage_bps": t.slippage_bps, "reason": t.reason} for t in trades],
             "evaluation": eval_dict(e, full=False) if e else None,
+            "manual": any((t.reason or "") == "manual paper order" for t in trades),
+            "approvals": approvals(e),
             "recommendations": {"trend": (e.trend or {}).get("stance"), "research": (e.research or {}).get("stance"),
                                 "risk": (e.risk or {}).get("stance")} if e else None}
 
 
+def approvals(e: db.Evaluation | None) -> list[dict]:
+    if e is None:
+        return []
+    ht = e.head_trader or {}
+    rm = ht.get("risk_manager") or {}
+    return [
+        {"agent": "Scout", "approved": (e.trend or {}).get("stance") == "pursue", "view": (e.trend or {}).get("stance")},
+        {"agent": "Analyst", "approved": (e.research or {}).get("stance") == "pursue", "view": (e.research or {}).get("stance")},
+        {"agent": "Sentinel", "approved": (e.risk or {}).get("stance") == "pursue", "view": (e.risk or {}).get("stance")},
+        {"agent": "Strategist", "approved": (e.judge or {}).get("verdict") == "approve", "view": (e.judge or {}).get("verdict")},
+        {"agent": "Risk Manager", "approved": bool(rm.get("passed")), "view": "pass" if rm.get("passed") else (rm.get("reason") or "n/a")},
+        {"agent": "Claude", "approved": e.decision == "buy", "view": e.decision},
+    ]
+
+
 @app.get("/api/positions")
-async def positions(status: str | None = None, limit: int = 200):
+async def positions(status: str | None = None, token: str | None = None, limit: int = 200):
     q = select(db.Position).order_by(desc(db.Position.id)).limit(min(limit, 1000))
+    if token:
+        q = q.where(db.Position.token_address == token)
     if status:
         q = q.where(db.Position.status == status)
     async with db.session() as s:

@@ -158,6 +158,20 @@ async def gt_token_info(token_address: str) -> dict | None:
     }
 
 
+TIMEFRAMES = {"1m": ("minute", 1), "5m": ("minute", 5), "15m": ("minute", 15), "1h": ("hour", 1),
+              "4h": ("hour", 4), "1d": ("day", 1)}
+
+
+async def gt_ohlcv(pool_address: str, tf: str = "1m", limit: int = 300) -> list[list[float]]:
+    period, agg = TIMEFRAMES.get(tf, TIMEFRAMES["1m"])
+    data = await gecko.get_json(client(), f"{S.geckoterminal_base}/networks/solana/pools/{pool_address}/ohlcv/{period}",
+                                params={"aggregate": agg, "limit": limit, "currency": "usd"}, allow_404=True)
+    if not data:
+        return []
+    rows = (data.get("data") or {}).get("attributes", {}).get("ohlcv_list") or []
+    return sorted([[float(x) for x in r] for r in rows], key=lambda r: r[0])
+
+
 async def gt_ohlcv_minutes(pool_address: str, limit: int = 300, before_ts: int | None = None) -> list[list[float]]:
     params: dict[str, Any] = {"aggregate": 1, "limit": limit, "currency": "usd"}
     if before_ts:

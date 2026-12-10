@@ -107,7 +107,7 @@ export default function Control() {
               ))}
               {src && (
                 <tr>
-                  <td><span className={`dot ${src.claude.enabled ? "live" : ""}`} /> <b>Claude API</b><div className="dim small">{src.claude.model} (Head Trader, Judge) · {src.claude.analyst_model} (analysts)</div></td>
+                  <td><span className={`dot ${src.claude.enabled ? "live" : ""}`} /> <b>Claude API</b><div className="dim small">{src.claude.model} (Claude coordinator, Strategist) · {src.claude.analyst_model} (analysts)</div></td>
                   <td className="small">{src.claude.enabled ? `${src.claude.calls_last_hour}/${src.claude.hourly_budget} calls this hour${src.claude.last_error ? ` · last error: ${src.claude.last_error}` : ""}` : "not configured: agents use quantitative models"}</td>
                   <td className="num small">{src.claude.input_tokens.toLocaleString()} in / {src.claude.output_tokens.toLocaleString()} out tokens</td>
                 </tr>

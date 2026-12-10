@@ -6,12 +6,9 @@ import { useDesk } from "@/lib/desk";
 import { time } from "@/lib/format";
 import { AGENT_META } from "./AgentCard";
 
-const LABEL: Record<string, string> = {
-  head_trader: "Head Trader", trend: "Trend Analyst", research: "Research Analyst", risk: "Risk Analyst",
-  judge: "Judge", execution: "Execution", optimizer: "Optimizer",
-};
 
-export function Feed({ limit = 60, evaluationId }: { limit?: number; evaluationId?: number }) {
+/** Live terminal of real desk events. Every line is a stored AgentMessage written when the event happened. */
+export function Feed({ limit = 60, evaluationId, height = 640 }: { limit?: number; evaluationId?: number; height?: number }) {
   const { subscribe } = useDesk();
   const [items, setItems] = useState<any[]>([]);
   useEffect(() => {
@@ -23,21 +20,19 @@ export function Feed({ limit = 60, evaluationId }: { limit?: number; evaluationI
   }, [limit, evaluationId, subscribe]);
   if (!items.length) return <div className="empty">No agent activity yet. Start the simulation from the Control Center.</div>;
   return (
-    <div className="feed">
+    <div className="terminal" style={{ maxHeight: height }}>
       {items.map((m) => {
-        const meta = AGENT_META[m.agent] || { color: "#a879ff" };
+        const meta = AGENT_META[m.agent] || { color: "#34d399", tag: (m.tag || m.agent).toUpperCase() };
         return (
-          <div key={m.id} className={`feed-item ${m.kind}`}>
-            <div>
-              <div className="who" style={{ color: meta.color }}>{LABEL[m.agent] || m.agent}</div>
-              <div className="when">{time(m.ts)}</div>
-            </div>
-            <div>
+          <div key={m.id} className={`term-line ${m.kind}`}>
+            <span className="term-time">{time(m.ts)}</span>
+            <span className="term-tag" style={{ color: meta.color }}>[{meta.tag}]</span>
+            <span className="term-text">
               {m.text}
               {m.evaluation_id && !evaluationId && (
                 <> {" "}<Link href={`/cases/${m.evaluation_id}`} className="small">case #{m.evaluation_id}</Link></>
               )}
-            </div>
+            </span>
           </div>
         );
       })}

@@ -1,4 +1,4 @@
-"""Agent 3: Research Analyst. Writes a research report from token, creator and peer-group history."""
+"""Analyst AI (internal key "research"): charts, price structure, liquidity, market cap, creator and peers. Writes a research report from token, creator and peer-group history."""
 from pydantic import BaseModel, Field
 
 from .common import SHARED_RULES, compact_features, fmt_usd
@@ -7,6 +7,7 @@ from .llm import get_llm
 
 class ResearchReport(BaseModel):
     headline: str = Field(description="One-line thesis or verdict")
+    chart_analysis: str = Field(description="Price structure from the candles: moving averages, momentum, volatility, drawdown, and any suspicious behaviour")
     token_history: str
     creator_history: str
     market_and_liquidity: str
@@ -17,7 +18,8 @@ class ResearchReport(BaseModel):
 
 
 SYSTEM = SHARED_RULES + (
-    " You are the Research Analyst. Write a concise, factual research report on the token: its history so far, "
+    " You are Analyst AI. Write a concise, factual analysis of the token: its chart and price structure "
+    "(moving averages, momentum, volatility), liquidity and market cap, suspicious market behaviour, its history so far, "
     "the creator's track record, market and liquidity conditions, and how similar tokens the desk has observed "
     "actually performed afterwards. Separate facts from inference and list what is still unknown."
 )
@@ -33,6 +35,26 @@ def creator_summary(rc: dict | None) -> dict:
             "note": (f"Creator has {len(toks)} other known token launches"
                      + (f"; best reached {fmt_usd(max(caps))} market cap" if caps else "")) if toks
             else "No other launches found for this creator"}
+
+
+def chart_text(f: dict) -> str:
+    if not f.get("candle_candles") or f["candle_candles"] < 3:
+        return "No chart history yet."
+    parts = []
+    if f.get("candle_ma_trend"):
+        parts.append(f"MA7/MA25 structure is {f['candle_ma_trend']}")
+    if f.get("candle_price_vs_ma25_pct") is not None:
+        parts.append(f"price is {f['candle_price_vs_ma25_pct']:+.1f}% vs MA25")
+    for k, lbl in (("candle_ret_5m", "5m"), ("candle_ret_15m", "15m"), ("candle_ret_30m", "30m")):
+        if f.get(k) is not None:
+            parts.append(f"{lbl} {f[k]:+.1f}%")
+    if f.get("candle_volatility_1m_pct") is not None:
+        parts.append(f"1m volatility {f['candle_volatility_1m_pct']:.1f}%")
+    if f.get("candle_drawdown_from_peak_pct") is not None:
+        parts.append(f"{f['candle_drawdown_from_peak_pct']:.0f}% from recent peak")
+    if (f.get("tx_per_trader_h1") or 0) > 6:
+        parts.append("trade count per wallet looks bot-driven")
+    return "; ".join(parts).capitalize() + "."
 
 
 def quant_report(f: dict, creator: dict, peers: dict) -> dict:
@@ -53,7 +75,7 @@ def quant_report(f: dict, creator: dict, peers: dict) -> dict:
     stance = "caution"
     if peers.get("n", 0) >= 5 and peers.get("median_return_pct", 0) < -20:
         stance = "avoid"
-    return {"headline": f"{f.get('symbol')}: {mkt}", "token_history": hist, "creator_history": creator["note"],
+    return {"headline": f"{f.get('symbol')}: {mkt}", "chart_analysis": chart_text(f), "token_history": hist, "creator_history": creator["note"],
             "market_and_liquidity": mkt, "peer_comparison": peer,
             "open_questions": [f"{g} unavailable" for g in gaps] + ["Social media mention volume (no social API configured)"],
             "confidence": conf, "stance": stance}

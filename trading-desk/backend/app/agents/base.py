@@ -4,15 +4,19 @@ from sqlalchemy import select
 from .. import db
 from ..events import bus
 
+# Internal keys are stable (they are stored in the database); titles are what the UI shows.
 AGENTS = {
-    "head_trader": "Head Trader (Claude)",
-    "trend": "Trend & Social Analyst",
-    "research": "Research Analyst",
-    "risk": "Risk Analyst",
-    "judge": "The Judge",
-    "execution": "Execution Analyst",
+    "head_trader": "Claude",
+    "trend": "Scout AI",
+    "research": "Analyst AI",
+    "risk": "Sentinel AI",
+    "judge": "Strategist AI",
+    "risk_manager": "Risk Manager AI",
+    "execution": "Execution Engine",
     "optimizer": "Strategy Optimizer",
 }
+SHORT = {"head_trader": "CLAUDE", "trend": "SCOUT", "research": "ANALYST", "risk": "SENTINEL", "judge": "STRATEGIST",
+         "risk_manager": "RISK MANAGER", "execution": "EXECUTION", "optimizer": "OPTIMIZER", "system": "SYSTEM"}
 
 
 async def ensure_agents(llm_enabled: bool) -> None:
@@ -23,6 +27,7 @@ async def ensure_agents(llm_enabled: bool) -> None:
                 s.add(db.AgentState(name=name, title=title, status="idle",
                                     llm_mode="claude" if llm_enabled else "quant"))
             else:
+                a.title = title
                 a.llm_mode = "claude" if llm_enabled else "quant"
                 if a.status == "working":
                     a.status = "idle"  # nothing is running right after a restart
@@ -84,5 +89,6 @@ def agent_dict(a: db.AgentState) -> dict:
 
 
 def message_dict(m: db.AgentMessage) -> dict:
-    return {"id": m.id, "ts": m.ts, "agent": m.agent, "agent_title": AGENTS.get(m.agent, m.agent), "kind": m.kind,
+    return {"id": m.id, "ts": m.ts, "agent": m.agent, "agent_title": AGENTS.get(m.agent, m.agent),
+            "tag": SHORT.get(m.agent, m.agent.upper()), "kind": m.kind,
             "text": m.text, "token_address": m.token_address, "symbol": m.symbol, "evaluation_id": m.evaluation_id}

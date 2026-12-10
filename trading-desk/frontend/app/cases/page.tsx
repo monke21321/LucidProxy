@@ -21,7 +21,7 @@ export default function Cases() {
       <div className="table-wrap">
         <table>
           <thead>
-            <tr><th>Time</th><th>Token</th><th>Popularity</th><th>Risk</th><th>Judge</th><th>Head Trader</th><th>Disagreements</th><th className="num">60m later</th><th>Explanation</th></tr>
+            <tr><th>Time</th><th>Token</th><th>Popularity</th><th>Risk</th><th>Strategist</th><th>Claude</th><th>Disagreements</th><th className="num">60m later</th><th>Explanation</th></tr>
           </thead>
           <tbody>
             {(data || []).map((e) => (

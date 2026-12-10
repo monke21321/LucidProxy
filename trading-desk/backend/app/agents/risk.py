@@ -1,4 +1,4 @@
-"""Agent 1: Risk Analyst. Produces a risk score 0-100 (higher = more dangerous)."""
+"""Sentinel AI (internal key "risk"): scam indicators, honeypots, liquidity changes, token risk. Produces a risk score 0-100 (higher = more dangerous)."""
 from .common import SHARED_RULES, AnalystReview, clamp, compact_features, fmt_usd
 from .llm import get_llm
 
@@ -55,6 +55,11 @@ def quant_risk(f: dict) -> dict:
         flag("liquidity", 10, f"Thin liquidity ({fmt_usd(liq)})", "medium")
     if f.get("platform") != "pump.fun" and f.get("liq_to_mcap") is not None and f["liq_to_mcap"] < 0.05:
         flag("liquidity", 10, f"Liquidity is only {f['liq_to_mcap']*100:.1f}% of market cap", "medium")
+    lc = f.get("liquidity_change_pct")
+    if lc is not None and lc <= -30:
+        flag("liquidity", 20, f"Liquidity fell {lc:.0f}% from its recent high (possible liquidity pull)", "high")
+    elif lc is not None and lc <= -15:
+        flag("liquidity", 8, f"Liquidity fell {lc:.0f}% from its recent high", "medium")
     age = f.get("age_minutes")
     if age is not None and age < 10:
         flag("timing", 10, f"Only {age:.0f} minutes old; little history", "medium")
@@ -82,7 +87,7 @@ def quant_risk(f: dict) -> dict:
 
 
 SYSTEM = SHARED_RULES + (
-    " You are the Risk Analyst. Look for rug-pull setups, concentrated or insider ownership, contract "
+    " You are Sentinel AI. Look for scam indicators, honeypot warnings, suspicious liquidity changes, rug-pull setups, concentrated or insider ownership, contract "
     "permissions, liquidity traps, suspicious wallet behaviour and manipulation. Review the quantitative risk "
     "model; you may raise the score freely within the allowed range but lower it only with concrete evidence."
 )

@@ -271,6 +271,21 @@ class MarketRegime(Base):
     details: Mapped[dict] = mapped_column(JSON)
 
 
+class Setting(Base):
+    """Persistent settings (risk limits, UI preferences) as JSON values."""
+    __tablename__ = "settings"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    value: Mapped[dict] = mapped_column(JSON)
+    updated_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+
+
+class WatchlistItem(Base):
+    __tablename__ = "watchlist"
+    token_address: Mapped[str] = mapped_column(String(64), primary_key=True)
+    added_at: Mapped[datetime] = mapped_column(TS, default=utcnow)
+    note: Mapped[str | None] = mapped_column(Text)
+
+
 _engine = None
 _sessionmaker: async_sessionmaker[AsyncSession] | None = None
 

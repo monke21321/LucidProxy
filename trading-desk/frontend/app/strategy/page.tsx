@@ -78,7 +78,7 @@ export default function Strategy() {
         <div className="card">
           <h3>Optimizer lessons {lessons?.mode && <span className={`badge ${lessons.mode === "claude" ? "purple" : ""}`}>{lessons.mode}</span>}</h3>
           {lessons?.lessons?.length ? <ul className="list small">{lessons.lessons.map((l: string, i: number) => <li key={i}>{l}</li>)}</ul> : <div className="empty">No lessons yet. They appear after the first optimizer cycle with recorded outcomes.</div>}
-          <div className="dim small">Updated {lessons?.updated ? time(lessons.updated) : "never"}. These lessons are passed to the Head Trader with every decision.</div>
+          <div className="dim small">Updated {lessons?.updated ? time(lessons.updated) : "never"}. These lessons are passed to Claude with every decision.</div>
           <button className="btn sm" style={{ marginTop: 10 }} disabled={busy} onClick={() => run(async () => { await post("/api/optimizer/run"); reloadLessons(); reload(); })}>Run optimizer now</button>
         </div>
         <div className="card">

@@ -34,8 +34,16 @@ def candle_stats(candles: list[list[float]]) -> dict:
     vols = [c[5] for c in candles]
     recent_vol = sum(vols[-5:])
     prior_vol = sum(vols[-20:-5]) / 3 if len(vols) >= 20 else None
+    def ma(n):
+        return sum(closes[-n:]) / n if len(closes) >= n else None
+    ma7, ma25 = ma(7), ma(25)
+    trend = None
+    if ma7 and ma25:
+        trend = "bullish" if closes[-1] > ma7 > ma25 else "bearish" if closes[-1] < ma7 < ma25 else "mixed"
     return {
         "candles": len(candles),
+        "ma7": ma7, "ma25": ma25, "ma_trend": trend,
+        "price_vs_ma25_pct": (closes[-1] / ma25 - 1) * 100 if ma25 else None,
         "ret_5m": ret(5), "ret_15m": ret(15), "ret_30m": ret(30),
         "slope_pct_per_min": (math.exp(slope) - 1) * 100,
         "volatility_1m_pct": statistics.pstdev(rets) * 100 if len(rets) > 2 else None,
@@ -93,6 +101,12 @@ def build_features(dossier: dict) -> dict:
         if hours >= 0.05 and h0:
             holder_growth = (holders - h0) / hours
 
+    # suspicious liquidity changes: compare with the highest liquidity the desk recorded in the last 2 hours
+    liq_change = None
+    recent_liq = [sn["liquidity"] for sn in snaps if sn.get("liquidity") and (now - sn["ts"]).total_seconds() < 7200]
+    if liq and recent_liq:
+        liq_change = (liq / max(recent_liq) - 1) * 100
+
     top = [h for h in rc.get("top_holders") or [] if not h.get("is_pool")]
     top10 = sum(h["pct"] for h in top[:10]) if top else None
     top1 = top[0]["pct"] if top else None
@@ -132,6 +146,7 @@ def build_features(dossier: dict) -> dict:
         "liquidity_usd": liq,
         "market_cap_usd": mcap,
         "liq_to_mcap": (liq / mcap) if liq and mcap else None,
+        "liquidity_change_pct": liq_change,
         "volume_m5": vol_m5, "volume_h1": vol_h1, "volume_h24": vol.get("h24"),
         "volume_acceleration": (vol_m5 * 12 / vol_h1) if vol_m5 is not None and vol_h1 else None,
         "price_change_m5": (pool.get("price_change") or ds.get("price_change") or {}).get("m5"),

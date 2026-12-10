@@ -2,6 +2,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ScoreBar, Stance } from "@/components/ui";
+import { Star } from "@/components/Watchlist";
 import { useApi } from "@/lib/desk";
 import { ago, num, usd } from "@/lib/format";
 
@@ -13,6 +14,8 @@ const COLS: [string, string, boolean][] = [
 
 export default function Scanner() {
   const router = useRouter();
+  const { data: wl, reload: reloadWl } = useApi<any[]>("/api/watchlist");
+  const starred = new Set((wl || []).map((w) => w.address));
   const [sort, setSort] = useState("first_seen");
   const [order, setOrder] = useState<"desc" | "asc">("desc");
   const [q, setQ] = useState("");
@@ -50,6 +53,7 @@ export default function Scanner() {
         <table>
           <thead>
             <tr>
+              <th />
               {COLS.map(([k, label, s]) => (
                 <th key={k} className={`${s ? "sortable" : ""} ${["market_cap", "volume", "liquidity", "holders"].includes(k) ? "num" : ""}`} onClick={() => click(k, s)}>
                   {label}{sort === k ? (order === "desc" ? " ▾" : " ▴") : ""}
@@ -60,6 +64,7 @@ export default function Scanner() {
           <tbody>
             {(data || []).map((t) => (
               <tr key={t.address} className="clickable" onClick={() => router.push(`/scanner/${t.address}`)}>
+                <td><Star address={t.address} on={starred.has(t.address)} onChange={reloadWl} /></td>
                 <td>
                   <b>{t.symbol || "?"}</b> <span className="dim small">{t.name}</span>
                   <div className="dim small mono">{t.platform}</div>
@@ -72,7 +77,7 @@ export default function Scanner() {
                 <td style={{ width: 120 }}><ScoreBar value={t.risk_score} kind="risk" /></td>
                 <td>
                   {t.recommendations ? (
-                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }} title="Trend / Research / Risk / Judge / Head Trader">
+                    <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }} title="Scout / Analyst / Sentinel / Strategist / Claude">
                       <Stance value={t.recommendations.trend} /><Stance value={t.recommendations.research} /><Stance value={t.recommendations.risk} />
                       <Stance value={t.recommendations.judge} /><Stance value={t.recommendations.head_trader} />
                     </div>
@@ -84,7 +89,7 @@ export default function Scanner() {
             ))}
           </tbody>
         </table>
-        {data && !data.length && <div className="empty">No tokens yet. The Trend Analyst adds tokens once the simulation is running.</div>}
+        {data && !data.length && <div className="empty">No tokens yet. Scout adds tokens once the simulation is running.</div>}
       </div>
     </div>
   );

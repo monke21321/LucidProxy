@@ -4,7 +4,7 @@ import { use } from "react";
 import { Feed } from "@/components/Feed";
 import { ScoreBar, Stance } from "@/components/ui";
 import { useApi } from "@/lib/desk";
-import { pct, time, usd } from "@/lib/format";
+import { pct, price, time, usd } from "@/lib/format";
 
 function ModeTag({ r }: { r: any }) {
   if (!r) return null;
@@ -26,11 +26,11 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
         <h3>Case #{e.id} · <Link href={`/scanner/${e.token_address}`}>{e.symbol}</Link> · {time(e.ts)}</h3>
         <div style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
           <span className="muted small">Final decision</span> <Stance value={e.decision} />
-          <span className="muted small">Judge</span> <Stance value={e.judge?.verdict} />
+          <span className="muted small">Strategist</span> <Stance value={e.judge?.verdict} />
           {e.outcome && <span className="small">What happened next: 15m {pct(e.outcome.ret_15m)} · 60m {pct(e.outcome.ret_60m)} · 4h {pct(e.outcome.ret_240m)} · peak {pct(e.outcome.max_up_pct)} · trough {pct(e.outcome.max_down_pct)}</span>}
         </div>
         <div className="banner blue" style={{ marginTop: 12, marginBottom: 0 }}>
-          <b>Head Trader:</b> {e.head_trader?.explanation} <ModeTag r={e.head_trader} />
+          <b>Claude:</b> {e.head_trader?.explanation} <ModeTag r={e.head_trader} />
         </div>
       </div>
 
@@ -43,7 +43,7 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
 
       <div className="grid g3">
         <div className="card">
-          <h3>Trend & Social <ModeTag r={e.trend} /></h3>
+          <h3>Scout AI <ModeTag r={e.trend} /></h3>
           <ScoreBar value={e.trend?.score} kind="popularity" />
           <p className="small">{e.trend?.summary}</p>
           <div className="small muted">Organic attention: {e.trend?.organic_score?.toFixed?.(0)} / 100</div>
@@ -52,7 +52,7 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
           <details><summary>Score components</summary><pre>{JSON.stringify(e.trend?.components, null, 2)}</pre></details>
         </div>
         <div className="card">
-          <h3>Research <ModeTag r={e.research} /></h3>
+          <h3>Analyst AI <ModeTag r={e.research} /></h3>
           <ScoreBar value={e.research?.confidence} kind="confidence" />
           <p className="small"><b>{e.research?.headline}</b></p>
           <p className="small">{e.research?.token_history}</p>
@@ -61,7 +61,7 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
           {e.research?.open_questions?.length > 0 && <><div className="muted small">Open questions</div><ul className="list small">{e.research.open_questions.map((x: string) => <li key={x}>{x}</li>)}</ul></>}
         </div>
         <div className="card">
-          <h3>Risk <ModeTag r={e.risk} /></h3>
+          <h3>Sentinel AI <ModeTag r={e.risk} /></h3>
           <ScoreBar value={e.risk?.score} kind="risk" />
           <p className="small">{e.risk?.summary}</p>
           <ul className="list small">
@@ -74,7 +74,8 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
 
       <div className="grid g2" style={{ marginTop: 16 }}>
         <div className="card">
-          <h3>The Judge <ModeTag r={e.judge} /></h3>
+          <h3>Strategist AI <ModeTag r={e.judge} /></h3>
+          {e.judge?.thesis && <p className="small"><b>Thesis:</b> {e.judge.thesis}</p>}
           <p className="small">{e.judge?.reasoning}</p>
           {e.judge?.vetoes?.length > 0 && <><div className="muted small">Vetoes</div><ul className="list small">{e.judge.vetoes.map((x: string) => <li key={x}>{x}</li>)}</ul></>}
           {e.judge?.challenges?.length > 0 && <><div className="muted small">Challenges</div><ul className="list small">{e.judge.challenges.map((x: string) => <li key={x}>{x}</li>)}</ul></>}
@@ -82,6 +83,13 @@ export default function CaseFile({ params }: { params: Promise<{ id: string }> }
             <div className="k">Planned size</div><div className="v">{usd(e.judge?.economics?.size_usd)}</div>
             <div className="k">Round-trip costs</div><div className="v">{e.judge?.economics?.round_trip_cost_pct}%</div>
             <div className="k">Reward / risk</div><div className="v">{e.judge?.economics?.reward_risk}</div>
+            {e.judge?.plan && <>
+              <div className="k">Stop / target</div><div className="v">{price(e.judge.plan.stop_loss_price)} / {price(e.judge.plan.take_profit_price)}</div>
+              <div className="k">Trailing / max hold</div><div className="v">{e.judge.plan.trailing_stop_pct ?? "n/a"}% / {e.judge.plan.max_hold_minutes ?? "n/a"} min</div>
+            </>}
+            {e.head_trader?.risk_manager && <>
+              <div className="k">Risk Manager</div><div className="v">{e.head_trader.risk_manager.passed ? "passed" : (e.head_trader.risk_manager.reason || "blocked")}</div>
+            </>}
           </div>
         </div>
         <div className="card">

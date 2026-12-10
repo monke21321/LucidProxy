@@ -2,18 +2,19 @@
 import { ago } from "@/lib/format";
 import { ScoreBar } from "./ui";
 
-export const AGENT_META: Record<string, { icon: string; color: string; role: string }> = {
-  head_trader: { icon: "◆", color: "#a879ff", role: "Coordinates the team and makes the final simulated call" },
-  trend: { icon: "↗", color: "#4cc9ff", role: "Finds tokens gaining real attention; flags manufactured hype" },
-  research: { icon: "⌕", color: "#7aa2ff", role: "Investigates token, creator and peer history" },
-  risk: { icon: "⚠", color: "#ffc24c", role: "Hunts rug pulls, insiders and contract dangers" },
-  judge: { icon: "⚖", color: "#ff7ad9", role: "Independent reviewer with veto power" },
-  execution: { icon: "⇄", color: "#3dffa8", role: "Simulated fills, stops, targets and P&L" },
-  optimizer: { icon: "∿", color: "#b6ff5c", role: "Backtests and proposes strategy changes for approval" },
+export const AGENT_META: Record<string, { icon: string; color: string; role: string; tag: string }> = {
+  head_trader: { icon: "◆", color: "#00ff9c", tag: "CLAUDE", role: "Central coordinator: weighs every agent and records the simulated decision" },
+  trend: { icon: "⌖", color: "#4cc9ff", tag: "SCOUT", role: "Finds emerging meme coins, new launches, unusual activity and volume" },
+  research: { icon: "◫", color: "#7dd3fc", tag: "ANALYST", role: "Charts, price structure, liquidity, market cap, suspicious behaviour" },
+  risk: { icon: "⛨", color: "#fbbf24", tag: "SENTINEL", role: "Scam indicators, honeypot warnings, liquidity pulls, token risk" },
+  judge: { icon: "♞", color: "#a3e635", tag: "STRATEGIST", role: "Combines findings into a trade plan and explains the opportunity" },
+  risk_manager: { icon: "⚖", color: "#f472b6", tag: "RISK MANAGER", role: "Enforces your risk limits and pauses the simulation when hit" },
+  execution: { icon: "⇄", color: "#34d399", tag: "EXECUTION", role: "Simulated fills with fees and slippage; stops and targets" },
+  optimizer: { icon: "∿", color: "#86efac", tag: "OPTIMIZER", role: "Backtests and proposes strategy changes for your approval" },
 };
 
 export function AgentCard({ a }: { a: any }) {
-  const meta = AGENT_META[a.name] || { icon: "•", color: "#a879ff", role: "" };
+  const meta = AGENT_META[a.name] || { icon: "•", color: "#34d399", role: "", tag: a.name };
   const working = a.status === "working";
   const kind = a.score_label === "risk" ? "risk" : a.score_label === "popularity" ? "popularity" : "confidence";
   return (
@@ -43,7 +44,7 @@ export function AgentCard({ a }: { a: any }) {
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
         <span className="dim small" style={{ width: 90, textTransform: "capitalize" }}>{a.score_label || "score"}</span>
         <div style={{ flex: 1 }}>
-          {a.score_label === "reward/risk" ? <span className="mono small">{a.score?.toFixed(2) ?? "n/a"}</span> : <ScoreBar value={a.score} kind={kind as any} />}
+          {a.score_label === "reward/risk" || a.score_label === "exposure %" ? <span className="mono small">{a.score?.toFixed(2) ?? "n/a"}{a.score_label === "exposure %" ? "%" : ""}</span> : <ScoreBar value={a.score} kind={kind as any} />}
         </div>
       </div>
       <div className="dim small mono">{a.tasks_completed} tasks · updated {ago(a.updated_at)}</div>

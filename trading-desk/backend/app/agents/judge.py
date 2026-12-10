@@ -1,4 +1,5 @@
-"""Agent 5: The Judge. Independent reviewer with veto power.
+"""Strategist AI (internal key "judge"): combines every agent's findings into a simulated trade plan and explains
+why the opportunity was (or was not) identified. Has veto power.
 
 Hard rules run first and cannot be overridden by any model output. Claude (if configured) then reviews
 the case and may add a veto, never remove one.
@@ -13,10 +14,12 @@ class JudgeReview(BaseModel):
     verdict: str = Field(description="approve or reject")
     challenges: list[str] = Field(description="Weak points in the other agents' recommendations")
     reasoning: str = Field(description="Plain-English explanation of the verdict")
+    thesis: str = Field(description="Why this opportunity was identified, combining Scout, Analyst and Sentinel findings, 1-3 sentences")
 
 
 SYSTEM = SHARED_RULES + (
-    " You are the Judge: an independent, sceptical reviewer with veto power. Challenge weak recommendations, "
+    " You are Strategist AI: you combine Scout, Analyst and Sentinel findings into a simulated trade plan, explain why "
+    "the opportunity was identified, and act as a sceptical reviewer with veto power. Challenge weak recommendations, "
     "call out disagreements between agents, detect unrealistic popularity, and reject anything whose potential "
     "reward does not clearly justify the risk. Insufficient evidence of safety is a reason to reject."
 )
@@ -24,8 +27,7 @@ SYSTEM = SHARED_RULES + (
 
 def find_disagreements(trend: dict, research: dict, risk: dict) -> list[dict]:
     out = []
-    stances = {"Trend Analyst": trend.get("stance"), "Research Analyst": research.get("stance"),
-               "Risk Analyst": risk.get("stance")}
+    stances = {"Scout": trend.get("stance"), "Analyst": research.get("stance"), "Sentinel": risk.get("stance")}
     if len({v for v in stances.values() if v}) > 1:
         out.append({"type": "stance", "detail": ", ".join(f"{k}: {v}" for k, v in stances.items())})
     if trend["score"] >= 65 and risk["score"] >= 50:
@@ -73,11 +75,32 @@ def hard_rules(f: dict, trend: dict, risk: dict, research: dict, p: dict, size_u
     return vetoes, {"round_trip_cost_pct": round(cost, 2), "reward_risk": round(rr, 2), "size_usd": round(size_usd, 2)}
 
 
+def trade_plan(f: dict, p: dict, econ: dict) -> dict:
+    px = f.get("price_usd")
+    return {"entry_reference_price": px, "size_usd": econ["size_usd"],
+            "stop_loss_price": px * (1 - p["stop_loss_pct"] / 100) if px else None,
+            "take_profit_price": px * (1 + p["take_profit_pct"] / 100) if px else None,
+            "stop_loss_pct": p["stop_loss_pct"], "take_profit_pct": p["take_profit_pct"],
+            "trailing_stop_pct": p.get("trailing_stop_pct"), "max_hold_minutes": p.get("max_hold_minutes"),
+            "reward_risk": econ["reward_risk"], "round_trip_cost_pct": econ["round_trip_cost_pct"],
+            "fill_model": "next fresh quote after approval, AMM price impact + latency slippage + venue fee"}
+
+
+def quant_thesis(f: dict, trend: dict, research: dict, risk: dict) -> str:
+    comps = sorted((trend.get("components") or {}).values(), key=lambda c: -c.get("points", 0))[:2]
+    why = "; ".join(c["note"] for c in comps) if comps else "activity signals"
+    chart = research.get("chart_analysis") or ""
+    return (f"Scout flagged it for {why}. Analyst: {chart} Sentinel risk {risk['score']:.0f}/100"
+            + (f" ({risk['flags'][0]['text']})." if risk.get("flags") else " with no specific red flags."))
+
+
 async def run(f: dict, trend: dict, research: dict, risk: dict, params: dict, size_usd: float) -> dict:
     from .llm import get_llm
     disagreements = find_disagreements(trend, research, risk)
     vetoes, econ = hard_rules(f, trend, risk, research, params, size_usd)
     out = {"vetoes": vetoes, "economics": econ, "disagreements": disagreements, "mode": "quant", "challenges": []}
+    out["plan"] = trade_plan(f, params, econ)
+    out["thesis"] = quant_thesis(f, trend, research, risk)
     payload = {"features": compact_features(f),
                "trend": {k: trend.get(k) for k in ("score", "organic_score", "manipulation_flags", "summary", "stance")},
                "research": {k: research.get(k) for k in ("headline", "creator_history", "peer_comparison", "confidence", "stance")},
@@ -93,8 +116,9 @@ async def run(f: dict, trend: dict, research: dict, risk: dict, params: dict, si
         out["mode"] = "claude"
         out["challenges"] = review.challenges
         out["reasoning"] = review.reasoning
+        out["thesis"] = review.thesis
         if review.verdict.lower().startswith("rej"):
-            out["vetoes"].append("Judge review: " + review.reasoning)
+            out["vetoes"].append("Strategist review: " + review.reasoning)
     out["veto"] = bool(out["vetoes"])
     out["verdict"] = "reject" if out["veto"] else "approve"
     if "reasoning" not in out:

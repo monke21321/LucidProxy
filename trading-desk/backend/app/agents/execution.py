@@ -138,13 +138,18 @@ async def process_pending() -> None:
     await set_status("execution", "idle", assignment="Monitoring open simulated positions")
 
 
-async def _fill_buy(pa_id: int, q: dict | None) -> None:
+async def _fill_buy(pa_id: int, q: dict | None, operator: bool = False) -> None:
     async with db.session() as s:
         pa = await s.get(db.PendingAction, pa_id)
         if pa is None or pa.status != "pending":
             return
-        await assert_can_trade(s)  # pause / emergency stop always wins
-        if pa.payload.get("epoch") != controls.epoch:
+        if operator:
+            # A manual paper order: allowed while paused, never during an emergency stop.
+            if await controls.db_mode(s) == "EMERGENCY_STOPPED":
+                raise ControlError("emergency stop is active: no new simulated trades")
+        else:
+            await assert_can_trade(s)  # pause / emergency stop always wins
+        if not operator and pa.payload.get("epoch") != controls.epoch:
             await _resolve(s, pa, "cancelled", "desk was paused or stopped after approval")
             await s.commit()
             return
@@ -187,7 +192,7 @@ async def _fill_buy(pa_id: int, q: dict | None) -> None:
         pos_id, sym = pos.id, p.get("symbol")
     details = {"position": pos_id, "token": pa.token_address, "usd": usd, "mid": q["price"], "fill": fill.fill_price,
                "fee": fill.fee_usd, "slippage_bps": round(fill.slippage_bps, 1), "quote_source": q.get("source")}
-    await audit.record("execution", "trade.buy", details)
+    await audit.record("operator" if operator else "execution", "trade.buy", details)
     await say("execution", f"Simulated BUY {sym}: ${usd:,.2f} at {fill.fill_price:.4g} "
               f"(slippage {fill.slippage_bps:.0f} bps, fee ${fill.fee_usd:.2f}). Stop {params['stop_loss_pct']}%, "
               f"target +{params['take_profit_pct']}%.", "decision", pa.token_address, sym, p.get("evaluation_id"))
@@ -236,6 +241,37 @@ async def _fill_sell(pa_id: int, q: dict | None, operator: bool) -> None:
     await notify("trade", f"Simulated exit: {sym} {pct:+.1f}%", f"{reason}. P&L ${pnl:+,.2f}",
                  "success" if pnl > 0 else "warning")
     await bus.publish("trade", {"position_id": pid, "side": "sell", "symbol": sym, "pnl": pnl})
+
+
+async def manual_buy(token: str, usd: float, params: dict, actor: str = "operator") -> dict:
+    """Operator-placed paper buy from the Token Terminal. Same fill model and Risk Manager limits as the agents."""
+    from .risk_manager import pre_trade_check
+    async with db.session() as s:
+        if await controls.db_mode(s) == "EMERGENCY_STOPPED":
+            return {"ok": False, "error": "Emergency stop is active: no new simulated trades."}
+        tok = await s.get(db.Token, token)
+    if tok is None:
+        return {"ok": False, "error": "Unknown token. Open it in the Token Terminal first."}
+    block, allowed, det = await pre_trade_check(token, usd, tok.risk_score, tok.symbol)
+    if block:
+        return {"ok": False, "error": f"Risk Manager blocked the order: {block}", "risk_manager": det}
+    quotes = await get_quotes([(token, tok.pool_address)])
+    q = quotes.get(token)
+    if not q:
+        return {"ok": False, "error": "No live quote available for this token right now; order not placed."}
+    async with db.session() as s:
+        pa = db.PendingAction(kind="buy", token_address=token, payload={
+            "evaluation_id": tok.last_evaluation_id, "symbol": tok.symbol, "pool": tok.pool_address, "dex": tok.dex,
+            "usd": allowed, "params": params, "epoch": controls.epoch, "reason": "manual paper order",
+            "strategy_id": params.get("_strategy_id"), "manual": True})
+        s.add(pa)
+        await s.commit()
+        pa_id = pa.id
+    await _fill_buy(pa_id, q, operator=True)
+    async with db.session() as s:
+        row = await s.get(db.PendingAction, pa_id)
+    return {"ok": row.status == "executed", "status": row.status, "note": row.note, "usd": allowed,
+            "capped": allowed < usd}
 
 
 async def close_position_manual(position_id: int, actor: str = "operator") -> dict:

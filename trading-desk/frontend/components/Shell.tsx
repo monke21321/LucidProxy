@@ -10,11 +10,13 @@ import { ModeBadge } from "./ui";
 const NAV = [
   ["/", "◈", "Dashboard"],
   ["/team", "◉", "AI Team Room"],
-  ["/scanner", "⌖", "Market Scanner"],
+  ["/scanner", "⌖", "Token Terminal"],
+  ["/watchlist", "★", "Watchlist"],
   ["/trades", "⇅", "Trade History"],
   ["/cases", "⚖", "Decisions"],
   ["/strategy", "∿", "Strategy Lab"],
   ["/control", "⏻", "Control Center"],
+  ["/settings", "⚙", "Risk & Settings"],
   ["/audit", "≡", "Audit Log"],
 ];
 
@@ -38,8 +40,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   return (
     <div className="shell">
       <aside className="sidebar">
-        <div className="brand">◆ HEAD TRADER</div>
-        <div className="brand-sub">AI trading desk</div>
+        <div className="brand">◆ MEMECOIN AI DESK</div>
+        <div className="brand-sub">Claude-coordinated · paper trading</div>
         <nav className="nav">
           {NAV.map(([href, ico, label]) => {
             const active = href === "/" ? path === "/" : path.startsWith(href);
@@ -52,7 +54,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           })}
         </nav>
         <div className="paper-badge">
-          PAPER TRADING ONLY. No wallet, no keys, no real orders. Simulated results are not a promise of future profit.
+          SIMULATION ONLY. Virtual funds, no wallet, no real transactions. Simulated results are not a promise of future profit.
         </div>
       </aside>
       <main className="main">

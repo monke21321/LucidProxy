@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import func, select, update
 
 from . import audit, db
-from .agents import execution, head_trader, judge, optimizer, research, risk, trend
+from .agents import execution, head_trader, judge, optimizer, research, risk, risk_manager, trend
 from .agents.base import say, set_all, set_status
 from .agents.llm import get_llm
 from .analytics.execution_math import max_position_usd
@@ -44,6 +44,8 @@ class Desk:
         self.movement_alerted: dict[str, float] = {}
         self.cycle_errors = 0
         self._cycle = 0
+        self._phases: dict[str, str] = {}
+        self.phase = "IDLE"
         controls.on_abort(self.abort_inflight)
 
     # ---------------- lifecycle ----------------
@@ -82,12 +84,41 @@ class Desk:
                 await audit.record("system", "loop.error", {"loop": name, "error": f"{type(e).__name__}: {e}"})
             await asyncio.sleep(interval)
 
+    PHASE_ORDER = ["SIMULATING", "EVALUATING", "ANALYZING", "SCANNING"]
+
+    async def set_phase(self, loop: str, phase: str | None) -> None:
+        """Tracks what the desk is actually doing right now, for the central AI status display."""
+        if phase:
+            self._phases[loop] = phase
+        else:
+            self._phases.pop(loop, None)
+        await self.publish_phase()
+
+    def current_phase(self) -> str:
+        if controls.mode != "RUNNING":
+            return {"PAUSED": "PAUSED", "EMERGENCY_STOPPED": "EMERGENCY STOP"}.get(controls.mode, "STOPPED")
+        active = set(self._phases.values())
+        return next((p for p in self.PHASE_ORDER if p in active), "IDLE")
+
+    async def publish_phase(self) -> None:
+        ph = self.current_phase()
+        if ph != self.phase:
+            self.phase = ph
+            await bus.publish("phase", {"phase": ph})
+
     def checkpoint(self, epoch: int) -> None:
         if controls.epoch != epoch or not controls.agents_active:
             raise Aborted()
 
     # ---------------- discovery (Trend Analyst) ----------------
     async def discover(self) -> None:
+        await self.set_phase("discovery", "SCANNING")
+        try:
+            await self._discover()
+        finally:
+            await self.set_phase("discovery", None)
+
+    async def _discover(self) -> None:
         await set_status("trend", "working", assignment="Scanning new Pump.fun / PumpSwap launches")
         pools: list[dict] = []
         errors = []
@@ -108,8 +139,11 @@ class Desk:
             watch = (await s.execute(select(db.Token.pool_address).where(
                 db.Token.status == "discovered", db.Token.first_seen >= since, db.Token.pool_address.is_not(None))
                 .order_by(db.Token.last_updated.asc()).limit(60))).scalars().all()
+            starred = (await s.execute(select(db.Token.pool_address).join(
+                db.WatchlistItem, db.WatchlistItem.token_address == db.Token.address)
+                .where(db.Token.pool_address.is_not(None)))).scalars().all()
         fresh = {p["pool_address"] for p in pools}
-        watch = [w for w in watch if w not in fresh]
+        watch = list(dict.fromkeys([w for w in list(starred) + list(watch) if w not in fresh]))[:90]
         if watch:
             try:
                 pools += await sources.gt_multi_pools(watch)
@@ -231,6 +265,7 @@ class Desk:
 
     async def evaluate(self, addr: str, params: dict, epoch: int) -> None:
         ev_id = None
+        await self.set_phase("pipeline", "ANALYZING")
         try:
             ev_id = await self._evaluate(addr, params, epoch)
         except (Aborted, asyncio.CancelledError):
@@ -241,6 +276,8 @@ class Desk:
             log.error("evaluation failed: %s", traceback.format_exc())
             await self._finish(addr, ev_id, "error", f"{type(e).__name__}: {e}")
             await notify("error", "Evaluation failed", f"{addr}: {type(e).__name__}: {e}", "warning")
+        finally:
+            await self.set_phase("pipeline", None)
 
     async def _finish(self, addr: str, ev_id: int | None, decision: str, note: str) -> None:
         async with db.session() as s:
@@ -282,7 +319,8 @@ class Desk:
         async with db.session() as s:
             snaps = (await s.execute(select(db.TokenSnapshot).where(db.TokenSnapshot.token_address == tok.address)
                                      .order_by(db.TokenSnapshot.ts))).scalars().all()
-        d["snapshots"] = [{"ts": sn.ts.replace(tzinfo=timezone.utc), "holders": sn.holders} for sn in snaps]
+        d["snapshots"] = [{"ts": sn.ts.replace(tzinfo=timezone.utc), "holders": sn.holders, "liquidity": sn.liquidity_usd}
+                          for sn in snaps]
         return d
 
     async def _evaluate(self, addr: str, params: dict, epoch: int) -> int:
@@ -335,13 +373,14 @@ class Desk:
         # 4. Findings submitted to the Head Trader
         await set_status("head_trader", "working", assignment=f"Collecting the team's findings on {sym}")
         await say("head_trader", f"{sym}: received reports. Popularity {tr['score']:.0f}, risk {rk['score']:.0f}, "
-                  f"research confidence {rs['confidence']}. Sending to the Judge for independent review.", "report", addr, sym, ev_id)
+                  f"research confidence {rs['confidence']}. Sending to the Strategist for a trade plan and independent review.", "report", addr, sym, ev_id)
 
-        # 5. Judge
+        # 5. Strategist: trade plan + independent review
+        await self.set_phase("pipeline", "EVALUATING")
         async with db.session() as s:
             snap = await execution.portfolio_snapshot(s)
         size_usd = max_position_usd(snap["equity"], params["position_size_pct"], f.get("liquidity_usd"), snap["cash"])
-        await set_status("judge", "working", assignment=f"Independent review of {sym}")
+        await set_status("judge", "working", assignment=f"Building a trade plan for {sym} and reviewing it")
         jd = await judge.run(f, tr, rs, rk, params, size_usd)
         self.checkpoint(epoch)
         for d in jd["disagreements"]:
@@ -349,14 +388,19 @@ class Desk:
         for c in jd.get("challenges", [])[:3]:
             await say("judge", f"{sym}: challenge: {c}", "challenge", addr, sym, ev_id)
         verdict_text = (f"Opportunity rejected: {'; '.join(jd['vetoes'][:2])}." if jd["veto"]
-                        else f"Approved for Head Trader decision. Reward/risk {jd['economics']['reward_risk']} after "
+                        else f"Plan approved for Claude's decision. Reward/risk {jd['economics']['reward_risk']} after "
                              f"{jd['economics']['round_trip_cost_pct']}% estimated round-trip costs.")
         await say("judge", f"{sym}: {verdict_text}", "decision", addr, sym, ev_id)
         await set_status("judge", "idle", finding=verdict_text, score=jd["economics"]["reward_risk"],
                          score_label="reward/risk", completed=True, llm_mode=jd["mode"])
 
-        # 6. Head Trader decision
-        block = await self.portfolio_block(addr, params, snap)
+        # 6. Risk Manager: desk-wide limits (also caps the size)
+        await set_status("risk_manager", "working", assignment=f"Checking simulation limits for {sym}")
+        block, size_usd, rm = await risk_manager.pre_trade_check(addr, size_usd, rk["score"], sym)
+        self.checkpoint(epoch)
+
+        # 7. Claude's decision
+
         async with db.session() as s:
             closed = (await s.execute(select(db.Position).where(db.Position.status == "closed")
                                       .order_by(db.Position.closed_at))).scalars().all()
@@ -366,9 +410,10 @@ class Desk:
         await set_status("head_trader", "working", assignment=f"Deciding on {sym}")
         ht = await head_trader.run(f, tr, rs, rk, jd, memory, self.regime, params, block)
         self.checkpoint(epoch)
+        ht["risk_manager"] = rm
         decision = ht["decision"]
         recs = {"trend": tr.get("stance"), "research": rs.get("stance"), "risk": rk.get("stance"),
-                "judge": jd["verdict"], "head_trader": decision}
+                "judge": jd["verdict"], "risk_manager": "approve" if rm["passed"] else "reject", "head_trader": decision}
         async with db.session() as s:
             ev = await s.get(db.Evaluation, ev_id)
             ev.trend, ev.research, ev.risk = json_safe(tr), json_safe(rs), json_safe(rk)
@@ -394,6 +439,7 @@ class Desk:
         await bus.publish("evaluation", {"id": ev_id, "token": addr, "symbol": sym, "decision": decision})
 
         if decision == "buy":
+            await self.set_phase("pipeline", "SIMULATING")
             await notify("opportunity", f"Opportunity approved: {sym}",
                          f"Risk {rk['score']:.0f}, popularity {tr['score']:.0f}. {ht['explanation'][:200]}", "success")
             usd = size_usd * ht["size_fraction"]
@@ -408,45 +454,31 @@ class Desk:
             await notify("rejection", f"Rejected: {sym}", ht["explanation"][:300], "info")
         return ev_id
 
-    async def portfolio_block(self, addr: str, p: dict, snap: dict) -> str | None:
-        async with db.session() as s:
-            opens = (await s.execute(select(db.Position).where(db.Position.status == "open"))).scalars().all()
-            pending_buys = (await s.execute(select(func.count()).select_from(db.PendingAction).where(
-                db.PendingAction.status == "pending", db.PendingAction.kind == "buy"))).scalar_one()
-        if any(o.token_address == addr for o in opens):
-            return "already holding this token"
-        if len(opens) + pending_buys >= p["max_open_positions"]:
-            return f"maximum of {p['max_open_positions']} open positions reached"
-        exposure = sum(o.cost_usd for o in opens)
-        if snap["equity"] and exposure / snap["equity"] * 100 >= p["max_exposure_pct"]:
-            return f"portfolio exposure limit of {p['max_exposure_pct']}% reached"
-        if snap["cash"] < 5:
-            return "insufficient simulated cash"
-        return None
-
     # ---------------- positions / equity / optimizer ----------------
     async def positions_tick(self) -> None:
-        if controls.agents_active:
-            await execution.process_pending()
-        st = await active_strategy()
-        await execution.monitor_positions({st.id: params_of(st)})
+        await self.publish_phase()
+        async with db.session() as s:
+            busy = (await s.execute(select(func.count()).select_from(db.PendingAction)
+                                    .where(db.PendingAction.status == "pending"))).scalar_one()
+            busy += (await s.execute(select(func.count()).select_from(db.Position)
+                                     .where(db.Position.status == "open"))).scalar_one()
+        if busy:
+            await self.set_phase("positions", "SIMULATING")
+        try:
+            if controls.agents_active:
+                await execution.process_pending()
+            st = await active_strategy()
+            await execution.monitor_positions({st.id: params_of(st)})
+        finally:
+            await self.set_phase("positions", None)
 
     async def equity_tick(self) -> None:
         async with db.session() as s:
             snap = await execution.portfolio_snapshot(s)
             s.add(db.EquitySnapshot(equity=snap["equity"], cash=snap["cash"], positions_value=snap["positions_value"]))
-            day_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
-            first = (await s.execute(select(db.EquitySnapshot).where(db.EquitySnapshot.ts >= day_start)
-                                     .order_by(db.EquitySnapshot.ts).limit(1))).scalars().first()
             await s.commit()
         await bus.publish("equity", snap)
-        st = await active_strategy()
-        lim = params_of(st)["daily_loss_limit_pct"]
-        if first and controls.agents_active and first.equity > 0:
-            dd = (snap["equity"] / first.equity - 1) * 100
-            if dd <= -lim:
-                await controls.pause("risk-limit", f"Daily loss limit hit ({dd:.1f}% vs -{lim}%)")
-                await notify("emergency", "Daily loss limit reached", f"Equity down {dd:.1f}% today. All agents paused.", "critical")
+        await risk_manager.periodic_check(snap)
 
     async def optimizer_tick(self) -> None:
         st = await active_strategy()

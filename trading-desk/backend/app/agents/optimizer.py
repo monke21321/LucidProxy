@@ -142,7 +142,7 @@ def variants(base: dict, n: int = 16, seed: int = 7) -> list[dict]:
 
 
 class OptimizerNotes(BaseModel):
-    lessons: list[str] = Field(description="3-6 concrete lessons for the Head Trader, grounded in the statistics")
+    lessons: list[str] = Field(description="3-6 concrete lessons for Claude, grounded in the statistics")
     mistakes: list[str] = Field(description="Specific mistakes visible in the record")
     proposal_rationale: str = Field(description="Why the best variant might help, and its caveats (sample size, overfitting)")
 

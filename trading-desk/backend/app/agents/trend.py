@@ -1,4 +1,4 @@
-"""Agent 2: Trend & Social Analyst. Produces a popularity score 0-100 and an organic-attention check."""
+"""Scout AI (internal key "trend"): finds emerging tokens, tracks volume and unusual activity. Produces a popularity score 0-100 and an organic-attention check."""
 import math
 
 from .common import SHARED_RULES, AnalystReview, clamp, compact_features
@@ -69,7 +69,8 @@ def quant_popularity(f: dict) -> dict:
 
 
 SYSTEM = SHARED_RULES + (
-    " You are the Trend & Social Analyst. You judge whether attention on a token is real and growing, "
+    " You are Scout AI. You find emerging meme coins and judge whether attention, volume and unusual activity on a "
+    "token are real and growing, "
     "and whether it looks organic or manufactured (bots, wash trades, paid boosts). Review the quantitative "
     "popularity model and adjust it only when the data clearly justifies it."
 )

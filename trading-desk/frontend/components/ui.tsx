@@ -45,7 +45,7 @@ export function ModeBadge({ mode }: { mode: string }) {
 
 /** Single-series line/area chart with a hover crosshair and tooltip. No legend (one series). */
 export function LineChart({
-  points, height = 220, format = (v: number) => v.toFixed(2), color = "#a879ff", baseline,
+  points, height = 220, format = (v: number) => v.toFixed(2), color = "#34d399", baseline,
 }: {
   points: { t: number; v: number }[]; height?: number; format?: (v: number) => string; color?: string; baseline?: number;
 }) {
@@ -82,15 +82,15 @@ export function LineChart({
         </defs>
         {ticks.map((tv, i) => (
           <g key={i}>
-            <line x1={pad.l} x2={W - pad.r} y1={y(tv)} y2={y(tv)} stroke="rgba(148,120,255,0.1)" />
-            <text x={W - pad.r + 6} y={y(tv) + 4} fill="#6a6492" fontSize="11" fontFamily="monospace">{format(tv)}</text>
+            <line x1={pad.l} x2={W - pad.r} y1={y(tv)} y2={y(tv)} stroke="rgba(52,211,153,0.08)" />
+            <text x={W - pad.r + 6} y={y(tv) + 4} fill="#5b7d6d" fontSize="11" fontFamily="monospace">{format(tv)}</text>
           </g>
         ))}
-        {baseline !== undefined && <line x1={pad.l} x2={W - pad.r} y1={y(baseline)} y2={y(baseline)} stroke="#6a6492" strokeDasharray="4 4" />}
+        {baseline !== undefined && <line x1={pad.l} x2={W - pad.r} y1={y(baseline)} y2={y(baseline)} stroke="#5b7d6d" strokeDasharray="4 4" />}
         <path d={area} fill={`url(#${gid})`} />
         <path d={d} fill="none" stroke={color} strokeWidth={2} vectorEffect="non-scaling-stroke" style={{ filter: `drop-shadow(0 0 6px ${color})` }} />
-        <text x={pad.l} y={H - 6} fill="#6a6492" fontSize="11" fontFamily="monospace">{new Date(t0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>
-        <text x={W - pad.r} y={H - 6} fill="#6a6492" fontSize="11" fontFamily="monospace" textAnchor="end">{new Date(t1).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>
+        <text x={pad.l} y={H - 6} fill="#5b7d6d" fontSize="11" fontFamily="monospace">{new Date(t0).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>
+        <text x={W - pad.r} y={H - 6} fill="#5b7d6d" fontSize="11" fontFamily="monospace" textAnchor="end">{new Date(t1).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</text>
         {hp && (
           <g>
             <line x1={x(hp.t)} x2={x(hp.t)} y1={pad.t} y2={H - pad.b} stroke="rgba(233,230,255,0.35)" />
@@ -105,4 +105,14 @@ export function LineChart({
       )}
     </div>
   );
+}
+
+/** Labels where a number comes from: live market data, delayed data, or the paper simulation. */
+export function DataTag({ ageSeconds, sim, off }: { ageSeconds?: number | null; sim?: boolean; off?: boolean }) {
+  if (off) return <span className="data-tag off">unavailable</span>;
+  if (sim) return <span className="data-tag sim" title="Virtual funds; computed by the paper-trading engine">simulated</span>;
+  if (ageSeconds === null || ageSeconds === undefined) return <span className="data-tag off">no data</span>;
+  if (ageSeconds <= 180) return <span className="data-tag live" title={`updated ${Math.round(ageSeconds)}s ago`}>live</span>;
+  const m = Math.round(ageSeconds / 60);
+  return <span className="data-tag delayed" title="Last update is older than 3 minutes">delayed {m < 60 ? `${m}m` : `${Math.round(m / 60)}h`}</span>;
 }
